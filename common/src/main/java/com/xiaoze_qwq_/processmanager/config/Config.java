@@ -48,7 +48,7 @@ public class Config {
     private static int verifyMaxAttempts = 5;
     private static int verifyLockoutSeconds = 60;
     private static final Map<UUID, long[]> verifyFailures = new ConcurrentHashMap<>();
-    private static final ScheduledExecutorService verifyFailureCleaner = Executors.newSingleThreadExecutor(r -> {
+    private static final ScheduledExecutorService verifyFailureCleaner = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "PM-VerifyFailureCleaner");
         t.setDaemon(true);
         return t;
