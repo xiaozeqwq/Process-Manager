@@ -45,6 +45,7 @@ public class SessionManager {
     private final Map<String, RevokedToken> recentlyRevokedTokens = new ConcurrentHashMap<>();
     private final byte[] secret;
     private final ScheduledExecutorService revocationCleaner;
+    private final ScheduledExecutorService cookieCleaner;
 
     private SessionManager() {
         this.secret = Config.getSecretKey();
@@ -54,6 +55,12 @@ public class SessionManager {
             return t;
         });
         this.revocationCleaner.scheduleWithFixedDelay(this::purgeRevokedTokens, 5, 5, TimeUnit.SECONDS);
+        this.cookieCleaner = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "PM-CookieCleaner");
+            t.setDaemon(true);
+            return t;
+        });
+        this.cookieCleaner.scheduleWithFixedDelay(this::purgeExpiredCookies, 1, 1, TimeUnit.MINUTES);
     }
 
     public static SessionManager getInstance() {
@@ -301,6 +308,15 @@ public class SessionManager {
     private void purgeRevokedTokens() {
         long now = System.currentTimeMillis();
         recentlyRevokedTokens.entrySet().removeIf(e -> now - e.getValue().revokedAt() > REVOKED_TOKEN_GRACE_MS);
+    }
+
+    /** 主动清理已过期的 Cookie 令牌，避免未验证的令牌长期驻留内存。 */
+    private void purgeExpiredCookies() {
+        long now = System.currentTimeMillis();
+        boolean changed = cookieMap.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
+        if (changed) {
+            ProcessManager.LOGGER.debug("Purged expired cookies from cookieMap");
+        }
     }
 
     /**

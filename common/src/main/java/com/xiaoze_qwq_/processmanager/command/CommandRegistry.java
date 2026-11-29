@@ -229,33 +229,32 @@ base.then(hashNode);
             return 0;
         }
         String pwd = StringArgumentType.getString(ctx, "password");
-        Config.verifyPasswordAsync(pwd).thenAccept(ok -> {
-            ProcessManager.executeOnServerThread(() -> {
-                if (ok) {
-                    Config.clearVerifyFailures(uuid);
-                    SessionManager mgr = SessionManager.getInstance();
-                    mgr.grant(player, SessionManager.defaultDurationMs());
-                    // 撤销旧令牌（5 秒内仍可用旧令牌换新），并签发新令牌下发给客户端
-                    mgr.revokeCookiesFor(uuid);
-                    SessionManager.GrantedCookie granted = mgr.grantCookie(
-                            uuid,
-                            player.getGameProfile().getName(),
-                            SessionManager.serverAddressOf(player.getServer()),
-                            "",
-                            SessionManager.defaultDurationMs());
-                    ProcessManager.sendToPlayer(player, new CookieGrantPacket(granted.token(), granted.expiresAt()));
-                    src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
-                } else {
-                    Config.recordVerifyFailure(uuid);
-                    long lockRemaining = Config.getVerifyLockRemaining(uuid);
-                    if (lockRemaining > 0) {
-                        src.sendFailure(Component.translatable("pm.error.verify_locked", lockRemaining / 1000));
-                    } else {
-                        src.sendFailure(Component.translatable("pm.error.wrong_password"));
-                    }
-                }
-            });
-        });
+        CompletableFuture.supplyAsync(() -> Config.verifyPasswordWithLock(uuid, pwd), Config.HASH_EXECUTOR)
+                .thenAccept(ok -> {
+                    ProcessManager.executeOnServerThread(() -> {
+                        if (ok) {
+                            SessionManager mgr = SessionManager.getInstance();
+                            mgr.grant(player, SessionManager.defaultDurationMs());
+                            // 撤销旧令牌（5 秒内仍可用旧令牌换新），并签发新令牌下发给客户端
+                            mgr.revokeCookiesFor(uuid);
+                            SessionManager.GrantedCookie granted = mgr.grantCookie(
+                                    uuid,
+                                    player.getGameProfile().getName(),
+                                    SessionManager.serverAddressOf(player.getServer()),
+                                    "",
+                                    SessionManager.defaultDurationMs());
+                            ProcessManager.sendToPlayer(player, new CookieGrantPacket(granted.token(), granted.expiresAt()));
+                            src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
+                        } else {
+                            long lockRemaining = Config.getVerifyLockRemaining(uuid);
+                            if (lockRemaining > 0) {
+                                src.sendFailure(Component.translatable("pm.error.verify_locked", lockRemaining / 1000));
+                            } else {
+                                src.sendFailure(Component.translatable("pm.error.wrong_password"));
+                            }
+                        }
+                    });
+                });
         return 1;
     }
 

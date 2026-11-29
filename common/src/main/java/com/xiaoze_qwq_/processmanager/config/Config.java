@@ -26,7 +26,7 @@ public class Config {
     public static final int MIN_PASSWORD_LENGTH = 6;
     public static final int MAX_PASSWORD_LENGTH = 128;
 
-    private static final ExecutorService HASH_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+    public static final ExecutorService HASH_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "PM-Hash");
         t.setDaemon(true);
         return t;
@@ -48,9 +48,25 @@ public class Config {
     private static int verifyMaxAttempts = 5;
     private static int verifyLockoutSeconds = 60;
     private static final Map<UUID, long[]> verifyFailures = new ConcurrentHashMap<>();
+    private static final ScheduledExecutorService verifyFailureCleaner = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "PM-VerifyFailureCleaner");
+        t.setDaemon(true);
+        return t;
+    });
 
     static {
         load();
+        verifyFailureCleaner.scheduleWithFixedDelay(Config::purgeVerifyFailures, 5, 5, TimeUnit.MINUTES);
+    }
+
+    /** 清理已过锁定时间的验证失败记录，防止 Map 无限增长。 */
+    private static void purgeVerifyFailures() {
+        long now = System.currentTimeMillis();
+        long cutoff = now - verifyLockoutSeconds * 1000L;
+        verifyFailures.entrySet().removeIf(e -> {
+            long[] rec = e.getValue();
+            return rec[1] > 0 && rec[1] < cutoff;
+        });
     }
 
     // ==================== Cookie 令牌 HMAC 密钥 ====================
@@ -145,7 +161,32 @@ public class Config {
 
     public static boolean verifyPassword(String plain) {
         if (!hasPassword() || plain == null) return false;
+        // 主密码验证必须对应一个玩家 UUID，此处由调用方在传入前已校验锁定；
+        // 这里只做哈希比对，锁定/失败记录在 verifyPasswordWithLock 中统一处理。
         return verifyStoredPassword(plain, passwordHash);
+    }
+
+    /**
+     * 带失败次数限制的主密码验证。验证前先检查该 UUID 是否处于锁定期；
+     * 验证失败则记录失败并可能触发锁定，验证成功则清除失败记录。
+     *
+     * @param uuid 玩家 UUID，用于失败计数与锁定
+     * @param plain 待验证的明文密码
+     * @return 密码是否正确
+     */
+    public static boolean verifyPasswordWithLock(UUID uuid, String plain) {
+        if (!hasPassword() || plain == null || uuid == null) return false;
+        long remaining = getVerifyLockRemaining(uuid);
+        if (remaining > 0) {
+            return false;
+        }
+        boolean ok = verifyStoredPassword(plain, passwordHash);
+        if (ok) {
+            clearVerifyFailures(uuid);
+        } else {
+            recordVerifyFailure(uuid);
+        }
+        return ok;
     }
 
     public static CompletableFuture<Boolean> verifyPasswordAsync(String plain) {

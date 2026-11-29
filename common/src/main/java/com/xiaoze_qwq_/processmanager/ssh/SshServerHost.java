@@ -40,6 +40,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 内嵌 SSH 服务端。仅监听回环地址，外网流量由 {@link ProtocolSniffHandler}
@@ -70,6 +73,7 @@ public final class SshServerHost {
 
     private SshServer sshd;
     private int localPort = -1;
+    private ScheduledExecutorService sessionReaper;
 
     private SshServerHost() {
     }
@@ -154,6 +158,14 @@ public final class SshServerHost {
         applyTransportCustomizations();
 
         sshd.start();
+
+        // 启动会话僵尸清理：防御性移除因网络异常未触发 sessionClosed 的条目
+        this.sessionReaper = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "PM-SSH-SessionReaper");
+            t.setDaemon(true);
+            return t;
+        });
+        this.sessionReaper.scheduleWithFixedDelay(this::reapStaleSessions, 1, 1, TimeUnit.MINUTES);
 
         for (SocketAddress address : sshd.getBoundAddresses()) {
             if (address instanceof InetSocketAddress) {
@@ -435,6 +447,22 @@ public final class SshServerHost {
         SshAudit.sessionClosed(ip == null ? peerIp(session) : ip, instanceId, duration);
     }
 
+    /** 防御性清理：移除超过空闲超时仍未断开的僵尸会话，防止会话 Map 无限残留。 */
+    private void reapStaleSessions() {
+        long now = System.currentTimeMillis();
+        long cutoff = now - IDLE_TIMEOUT.toMillis();
+        for (Session session : new ArrayList<>(sessions)) {
+            Long start = sessionStarts.get(session);
+            if (start != null && start < cutoff) {
+                releaseTracking(session);
+                try {
+                    session.close(true);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     private void doDisconnectAll() {
         for (Session session : new ArrayList<>(sessions)) {
             releaseTracking(session);
@@ -478,6 +506,10 @@ public final class SshServerHost {
     private void doStop() {
         SshServer server = sshd;
         sshd = null;
+        if (sessionReaper != null) {
+            sessionReaper.shutdownNow();
+            sessionReaper = null;
+        }
         doDisconnectAll();
         if (server != null) {
             try {
