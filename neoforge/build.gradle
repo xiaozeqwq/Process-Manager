@@ -146,6 +146,15 @@ tasks.named('assemble').configure {
     dependsOn remapJar, thinJar, copyJnaDeps
 }
 
+// 同 fabric：排除 multi-release 依赖 jar（sshd-common 3.0.0-M7、bcprov），
+// 避免 tiny-remapper 在 remapJar 时因 MRJ 版本复制全部 classpath 类而失败。
+tasks.named('remapJar') {
+    classpath.setFrom(classpath.filter { f ->
+        def n = f.name
+        !n.contains('sshd-common') && !n.contains('sshd-core') && !n.contains('bcprov')
+    })
+}
+
 components.java {
     withVariantsFromConfiguration(project.configurations.shadowRuntimeElements) {
         skip()

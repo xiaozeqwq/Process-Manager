@@ -147,6 +147,17 @@ tasks.named('assemble').configure {
     dependsOn remapJar, thinJar, copyJnaDeps
 }
 
+// sshd-common 3.0.0-M7 与 bcprov 是 multi-release jar，remapJar 会把 compileClasspath
+// 喂给 tiny-remapper，MRJ 版本类会被复制进每个高版本 state 导致 remapJar 失败。
+// 这些依赖在 fabric 中为 implementation（运行时由 shadowJar 打包），
+// 但 remap 只需要 Minecraft 与 mod 依赖，从 remap classpath 排除即可。
+tasks.named('remapJar') {
+    classpath.setFrom(classpath.filter { f ->
+        def n = f.name
+        !n.contains('sshd-common') && !n.contains('sshd-core') && !n.contains('bcprov')
+    })
+}
+
 components.java {
     withVariantsFromConfiguration(project.configurations.shadowRuntimeElements) {
         skip()
