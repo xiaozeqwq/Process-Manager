@@ -99,6 +99,11 @@ shadowJar {
     exclude 'META-INF/versions/**/module-info.class'
     exclude 'architectury.common.json'
     exclude 'META-INF/neoforge.mods.toml'
+    // sshd 3.0.0 的 FileSystemProvider 服务声明指向未重定位的类名，
+    // 重定位后会失效；PM 不使用 sshd 的 RootedFileSystem，直接排除该服务文件
+    exclude 'META-INF/services/java.nio.file.spi.FileSystemProvider'
+    // bcprov 的 Provider 服务声明同样指向未重定位的类名，排除后由 PM 显式注册重定位后的 BC provider
+    exclude 'META-INF/services/java.security.Provider'
     mergeServiceFiles()
 }
 
