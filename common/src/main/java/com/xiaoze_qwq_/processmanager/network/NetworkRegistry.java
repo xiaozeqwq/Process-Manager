@@ -21,18 +21,6 @@ public class NetworkRegistry {
         );
         NetworkManager.registerReceiver(
                 NetworkManager.c2s(),
-                ImmersiveInputPacket.TYPE,
-                ImmersiveInputPacket.STREAM_CODEC,
-                ImmersiveInputPacket::handle
-        );
-        NetworkManager.registerReceiver(
-                NetworkManager.c2s(),
-                ImmersiveExitPacket.TYPE,
-                ImmersiveExitPacket.STREAM_CODEC,
-                ImmersiveExitPacket::handle
-        );
-        NetworkManager.registerReceiver(
-                NetworkManager.c2s(),
                 CookieAuthPacket.TYPE,
                 CookieAuthPacket.STREAM_CODEC,
                 CookieAuthPacket::handle
@@ -46,8 +34,6 @@ public class NetworkRegistry {
     }
 
     private static void registerS2CPayloadTypes() {
-        NetworkManager.registerS2CPayloadType(OutputPacket.TYPE, OutputPacket.STREAM_CODEC);
-        NetworkManager.registerS2CPayloadType(ImmersiveStatusPacket.TYPE, ImmersiveStatusPacket.STREAM_CODEC);
         NetworkManager.registerS2CPayloadType(OpenStatusScreenPacket.TYPE, OpenStatusScreenPacket.STREAM_CODEC);
         NetworkManager.registerS2CPayloadType(StatusDataPacket.TYPE, StatusDataPacket.STREAM_CODEC);
         NetworkManager.registerS2CPayloadType(InstanceRemovedPacket.TYPE, InstanceRemovedPacket.STREAM_CODEC);
@@ -56,18 +42,6 @@ public class NetworkRegistry {
     }
 
     private static void registerClientPackets() {
-        NetworkManager.registerReceiver(
-                NetworkManager.s2c(),
-                OutputPacket.TYPE,
-                OutputPacket.STREAM_CODEC,
-                ClientPacketHandlers::handleOutput
-        );
-        NetworkManager.registerReceiver(
-                NetworkManager.s2c(),
-                ImmersiveStatusPacket.TYPE,
-                ImmersiveStatusPacket.STREAM_CODEC,
-                ClientPacketHandlers::handleImmersiveStatus
-        );
         NetworkManager.registerReceiver(
                 NetworkManager.s2c(),
                 OpenStatusScreenPacket.TYPE,

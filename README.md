@@ -77,10 +77,8 @@ server console.
 | `/pm <instance> stop` | authorized | Graceful stop (sends the stop command, then waits) |
 | `/pm <instance> restart` | authorized | Restart the instance |
 | `/pm <instance> forcestop` | authorized | Force kill the instance |
-| `/pm <instance> input <command>` | authorized | Send a command to the instance stdin (must be running) |
+
 | `/pm <instance> status` | authorized | Console: text status. Player: live status GUI (CPU / memory / network) |
-| `/pm <instance> immersive on` | authorized | Subscribe to instance output in the client (unavailable for SSH-enabled instances) |
-| `/pm <instance> immersive off` | anyone | Unsubscribe from instance output |
 | `/pm <instance> set history <lines>` | anyone | Output history buffer limit (1-10000), applies immediately |
 | `/pm <instance> set exitcode <code>` | anyone | Custom exit code (0-255), requires restart |
 | `/pm <instance> set autorestart enable\|disable` | anyone | Toggle auto restart |

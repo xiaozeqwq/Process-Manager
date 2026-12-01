@@ -77,17 +77,11 @@ public class CommandRegistry {
                     return builder.buildFuture();
                 })
                 .executes(ctx -> executeInstanceHelp(ctx, getInstanceId(ctx)))
-                .then(Commands.literal("input")
-                        .then(Commands.argument("command", StringArgumentType.greedyString())
-                                .executes(ctx -> executeInput(ctx, getInstanceId(ctx)))))
                 .then(Commands.literal("start").executes(ctx -> executeStart(ctx, getInstanceId(ctx))))
                 .then(Commands.literal("stop").executes(ctx -> executeStop(ctx, getInstanceId(ctx))))
                 .then(Commands.literal("restart").executes(ctx -> executeRestart(ctx, getInstanceId(ctx))))
                 .then(Commands.literal("forcestop").executes(ctx -> executeForceStop(ctx, getInstanceId(ctx))))
                 .then(Commands.literal("status").executes(ctx -> executeStatus(ctx, getInstanceId(ctx))))
-                .then(Commands.literal("immersive")
-                        .then(Commands.literal("on").executes(ctx -> executeImmersiveOn(ctx, getInstanceId(ctx))))
-                        .then(Commands.literal("off").executes(ctx -> executeImmersiveOff(ctx, getInstanceId(ctx)))))
                 .then(Commands.literal("set")
                         .then(Commands.literal("history")
                                 .then(Commands.argument("lines", IntegerArgumentType.integer(1, 10000))
@@ -187,18 +181,8 @@ base.then(hashNode);
     }
 
     private static String getInstanceId(CommandContext<CommandSourceStack> ctx) {
-        String input = StringArgumentType.getString(ctx, "instance");
-        // 尝试解析为数字，如果不是则按名称查找
-        try {
-            Integer.parseInt(input);
-            return input;
-        } catch (NumberFormatException e) {
-            ProcessInstance inst = InstanceManager.getInstance().getInstanceByName(input);
-            if (inst != null) {
-                return inst.getId();
-            }
-            return input; // 返回原始输入，后续找不到实例时会报错
-        }
+        // 原样返回实例参数（编号或名称），由 resolveInstance 统一解析
+        return StringArgumentType.getString(ctx, "instance");
     }
 
     private static boolean isConsole(CommandSourceStack src) { return src.getEntity() == null; }
@@ -478,19 +462,6 @@ base.then(hashNode);
         return 1;
     }
 
-    private static int executeInput(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
-        if (!checkPermission(ctx.getSource(), "pm.mode")) return errorNoPermission(ctx);
-        ProcessInstance inst = resolveInstance(ctx, id);
-        if (inst == null) return 0;
-        if (!inst.isRunning()) {
-            ctx.getSource().sendFailure(Component.translatable("pm.error.not_running"));
-            return 0;
-        }
-        String cmd = StringArgumentType.getString(ctx, "command");
-        inst.sendCommand(cmd);
-        return 1;
-    }
-
     private static int executeStart(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         if (!checkPermission(ctx.getSource(), "pm.start")) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
@@ -566,51 +537,8 @@ base.then(hashNode);
         return 1;
     }
 
-    private static int executeImmersiveOn(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
-        var src = ctx.getSource();
-        var player = src.getPlayer();
-        ProcessInstance inst = resolveInstance(ctx, id);
-        if (inst == null) return 0;
-        if (!inst.isImmersiveAvailable()) {
-            src.sendFailure(Component.translatable("pm.immersive.ssh_disabled"));
-            return 0;
-        }
-        if (player == null) {
-            if (inst.isImmersiveConsole()) {
-                src.sendFailure(Component.translatable("pm.immersive.already_on"));
-                return 0;
-            }
-            inst.setImmersiveConsole(true);
-            src.sendSuccess(() -> Component.translatable("pm.immersive.on"), false);
-        } else {
-            if (!checkPermission(src, "pm.immersive.read")) return errorNoPermission(ctx);
-            boolean canInput = checkPermission(src, "pm.immersive.input");
-            inst.addImmersiveSubscriber(player, canInput);
-            src.sendSuccess(() -> Component.translatable("pm.immersive.on_player"), false);
-        }
-        return 1;
-    }
-
-    private static int executeImmersiveOff(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
-        var src = ctx.getSource();
-        var player = src.getPlayer();
-        ProcessInstance inst = resolveInstance(ctx, id);
-        if (inst == null) return 0;
-        if (player == null) {
-            if (!inst.isImmersiveConsole()) {
-                src.sendFailure(Component.translatable("pm.immersive.already_off"));
-                return 0;
-            }
-            inst.setImmersiveConsole(false);
-            src.sendSuccess(() -> Component.translatable("pm.immersive.off"), false);
-        } else {
-            inst.removeImmersiveSubscriber(player);
-        }
-        return 1;
-    }
-
     private static int executeInstanceHelp(CommandContext<CommandSourceStack> ctx, String id) {
-        ctx.getSource().sendSuccess(() -> Component.literal("Commands for instance " + id + ": input/start/stop/restart/forcestop/status/immersive/ssh/set"), false);
+        ctx.getSource().sendSuccess(() -> Component.literal("Commands for instance " + id + ": start/stop/restart/forcestop/status/ssh/set"), false);
         return 1;
     }
 
@@ -1115,11 +1043,8 @@ private static int executeHashSet(CommandContext<CommandSourceStack> ctx) throws
 
     // 辅助方法：解析实例ID，如果不是数字则按名称查找，找不到发送错误
     private static ProcessInstance resolveInstance(CommandContext<CommandSourceStack> ctx, String id) {
-        ProcessInstance inst;
-        try {
-            Integer.parseInt(id);
-            inst = InstanceManager.getInstance().getInstance(id);
-        } catch (NumberFormatException e) {
+        ProcessInstance inst = InstanceManager.getInstance().getInstance(id);
+        if (inst == null) {
             inst = InstanceManager.getInstance().getInstanceByName(id);
         }
         if (inst == null) {

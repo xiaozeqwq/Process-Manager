@@ -15,7 +15,6 @@ import org.slf4j.Logger;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,12 +38,7 @@ public class ProcessInstance {
     private volatile Config.InstanceConfig config;
     private final Logger LOGGER = ProcessManager.LOGGER;
 
-    // 直接写操作系统 stdout，绕过 Minecraft / 加载器的日志重定向
-    private static final PrintStream RAW_CONSOLE = new PrintStream(
-            new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
-
     private final RingBuffer<LogEntry> outputRing;
-    private final Map<ServerPlayer, Boolean> immersiveSubscribers = new ConcurrentHashMap<>();
     private final Set<ServerPlayer> statusSubscribers = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean restartScheduled = new AtomicBoolean(false);
@@ -66,11 +60,6 @@ public class ProcessInstance {
     /** 发送停止命令的时刻（毫秒），用于 gracefulStop 模式下判定正常退出 */
     private volatile long gracefulStopSentAt = 0L;
 
-    private final AtomicBoolean immersiveConsole = new AtomicBoolean(false);
-    /** 进程本次运行累计输出的行数（单调递增，重启时归零）。 */
-    private final AtomicLong emittedLines = new AtomicLong(0);
-    /** 已打印到服务端控制台的行数，用于沉浸模式补历史时避免重复。 */
-    private final AtomicLong consolePrintedLines = new AtomicLong(0);
 
     /** 通过 SSH 接入本实例控制台的订阅者。 */
     public interface ConsoleOutputListener {
@@ -81,14 +70,9 @@ public class ProcessInstance {
 
     private final Set<ConsoleOutputListener> consoleListeners = ConcurrentHashMap.newKeySet();
 
-    /** 待下发给玩家的输出行，按固定间隔合并成单个数据包发送。 */
-    private static final long OUTPUT_FLUSH_INTERVAL_MS = 50L;
-    private static final int OUTPUT_FLUSH_MAX_LINES = 64;
     /** 状态界面超过该时长没有请求即视为已关闭，自动退订。 */
     private static final long STATUS_SUBSCRIPTION_TIMEOUT_MS = 15_000L;
-    private final Queue<String> pendingOutput = new ConcurrentLinkedQueue<>();
     private final Map<UUID, Long> statusRequestTimes = new ConcurrentHashMap<>();
-    private ScheduledFuture<?> outputFlushTask;
 
     // 当前操作状态
     private volatile OperationState operationState = OperationState.IDLE;
@@ -102,8 +86,6 @@ public class ProcessInstance {
             t.setDaemon(true);
             return t;
         });
-        this.outputFlushTask = scheduler.scheduleWithFixedDelay(
-                this::flushPendingOutput, OUTPUT_FLUSH_INTERVAL_MS, OUTPUT_FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
 
     // ==================== 操作状态控制 ====================
@@ -150,8 +132,6 @@ public class ProcessInstance {
             killPreviousProcess();
             gracefulStopSentAt = 0L;
             outputRing.clear();
-            emittedLines.set(0);
-            consolePrintedLines.set(0);
 
             List<String> command = tokenizeCommand(config.command);
             if (command.isEmpty()) {
@@ -257,17 +237,11 @@ public class ProcessInstance {
                 long now = System.currentTimeMillis();
                 String raw = line;
                 outputRing.add(new LogEntry(raw, now));
-                emittedLines.incrementAndGet();
-                if (immersiveConsole.get()) {
-                    printToConsole(raw, now);
-                    consolePrintedLines.incrementAndGet();
-                }
-                queueForSubscribers(raw);
             }
-        } catch (IOException e) {
-            if (running.get()) LOGGER.error("[{}] Output reader error", instanceId, e);
-        }
-    }
+         } catch (IOException e) {
+             if (running.get()) LOGGER.error("[{}] Output reader error", instanceId, e);
+         }
+     }
 
     private void readRawOutputLoop() {
         InputStream in;
@@ -308,12 +282,6 @@ public class ProcessInstance {
         String raw = new String(bytes, 0, len, StandardCharsets.UTF_8);
         long now = System.currentTimeMillis();
         outputRing.add(new LogEntry(raw, now));
-        emittedLines.incrementAndGet();
-        if (immersiveConsole.get()) {
-            printToConsole(raw, now);
-            consolePrintedLines.incrementAndGet();
-        }
-        queueForSubscribers(raw);
     }
 
     public boolean isSshEnabled() { return config.sshEnabled; }
@@ -578,7 +546,6 @@ public class ProcessInstance {
             processRawOutput = null;
             ptyMode = false;
             if (process == target) process = null;
-            immersiveSubscribers.clear();
             statusSubscribers.clear();
             statusRequestTimes.clear();
             currentPid.set(-1);
@@ -609,53 +576,7 @@ public class ProcessInstance {
         stop(false);
     }
 
-    // ==================== 命令输入 ====================
-    public void sendCommand(String command) {
-        processLock.readLock().lock();
-        try {
-            if (!running.get() || processWriter == null) return;
-            processWriter.write(command);
-            processWriter.newLine();
-            processWriter.flush();
-        } catch (IOException e) {
-            LOGGER.error("[{}] Failed to send command", instanceId, e);
-        } finally {
-            processLock.readLock().unlock();
-        }
-    }
-
-    // ==================== 输出订阅 ====================
-    public void addImmersiveSubscriber(ServerPlayer player, boolean canInput) {
-        if (config.sshEnabled) {
-            ProcessManager.sendToPlayer(player, new ImmersiveStatusPacket(instanceId, false, false));
-            return;
-        }
-        immersiveSubscribers.put(player, canInput);
-        List<LogEntry> history = outputRing.getLast(Math.min(200, outputRing.size()));
-        if (!history.isEmpty()) {
-            StringBuilder batch = new StringBuilder();
-            for (LogEntry entry : history) {
-                if (batch.length() > 0) batch.append('\n');
-                batch.append(entry.message);
-            }
-            ProcessManager.sendToPlayer(player, new OutputPacket(instanceId, batch.toString()));
-        }
-        ProcessManager.sendToPlayer(player, new ImmersiveStatusPacket(instanceId, true, canInput));
-    }
-
-    public void removeImmersiveSubscriber(ServerPlayer player) {
-        immersiveSubscribers.remove(player);
-        ProcessManager.sendToPlayer(player, new ImmersiveStatusPacket(instanceId, false, false));
-    }
-
-    public boolean isSubscribed(ServerPlayer player) {
-        return immersiveSubscribers.containsKey(player);
-    }
-
-    public boolean isImmersiveInputAllowed(ServerPlayer player) {
-        return Boolean.TRUE.equals(immersiveSubscribers.get(player));
-    }
-
+    // ==================== 状态订阅 ====================
     /** 状态订阅：记录最后一次请求时间，超时无请求会被自动移除。 */
     public void addStatusSubscriber(ServerPlayer player) {
         statusRequestTimes.put(player.getUUID(), System.currentTimeMillis());
@@ -699,72 +620,6 @@ public class ProcessInstance {
         return new StatusDataPacket(instanceId, running, uptime, cpu, mem, down, up, rx, tx, snapshot.chartMaxPoints);
     }
 
-    /** 把一行输出放入待发送队列，由定时任务按批次合并下发。 */
-    private void queueForSubscribers(String raw) {
-        if (immersiveSubscribers.isEmpty()) return;
-        if (pendingOutput.size() >= OUTPUT_FLUSH_MAX_LINES * 4) {
-            pendingOutput.poll();
-        }
-        pendingOutput.add(raw);
-    }
-
-    /** 定时把积压的输出合并成一条数据包发送，最多每次 64 行。 */
-    private void flushPendingOutput() {
-        if (pendingOutput.isEmpty()) return;
-        List<String> batch = new ArrayList<>(OUTPUT_FLUSH_MAX_LINES);
-        String line;
-        while (batch.size() < OUTPUT_FLUSH_MAX_LINES && (line = pendingOutput.poll()) != null) {
-            batch.add(line);
-        }
-        if (batch.isEmpty()) return;
-        String payload = String.join("\n", batch);
-        OutputPacket pkt = new OutputPacket(instanceId, payload);
-        ProcessManager.executeOnServerThread(() -> {
-            for (ServerPlayer player : List.copyOf(immersiveSubscribers.keySet())) {
-                if (player.isRemoved()) immersiveSubscribers.remove(player);
-                else NetworkManager.sendToPlayer(player, pkt);
-            }
-        });
-    }
-
-    // ==================== 控制台沉浸模式 ====================
-    public void setImmersiveConsole(boolean enabled) {
-        if (config.sshEnabled) return;
-        if (immersiveConsole.compareAndSet(!enabled, enabled)) {
-            if (enabled) printHistoryToConsole();
-        }
-    }
-
-    public boolean isImmersiveAvailable() { return !config.sshEnabled; }
-
-    public boolean isImmersiveConsole() { return immersiveConsole.get(); }
-
-    private void printHistoryToConsole() {
-        CompletableFuture.runAsync(() -> {
-            List<LogEntry> all = outputRing.getLast(outputRing.size());
-            long printed = consolePrintedLines.get();
-            long pending = emittedLines.get() - printed;
-            if (pending <= 0 || all.isEmpty()) return;
-            int from = (int) Math.max(0, all.size() - pending);
-            all.subList(from, all.size()).forEach(e -> printToConsole(e.message, e.timestamp));
-            consolePrintedLines.addAndGet(pending);
-        });
-    }
-
-    private void printToConsole(String message, long timestamp) {
-        StringBuilder sb = new StringBuilder();
-        if (config.outputAlone && config.outputWithTime) {
-            String time = new SimpleDateFormat(config.outputTimeFormat).format(new Date(timestamp));
-            sb.append('[').append(time).append("] ");
-        }
-        sb.append('[').append(instanceId).append("] ").append(message);
-        if (config.outputAlone) {
-            RAW_CONSOLE.println(sb);
-        } else {
-            System.out.println(sb);
-        }
-    }
-
     // ==================== 工具方法 ====================
     public boolean isRunning() { return running.get(); }
     public String getId() { return instanceId; }
@@ -792,7 +647,6 @@ public class ProcessInstance {
     public RingBuffer<LogEntry> getOutputRing() { return outputRing; }
     public ScheduledExecutorService getScheduler() { return scheduler; }
     public void removeDisconnectedPlayer(UUID uuid) {
-        immersiveSubscribers.keySet().removeIf(p -> p.getUUID().equals(uuid));
         statusSubscribers.removeIf(p -> p.getUUID().equals(uuid));
         statusRequestTimes.remove(uuid);
     }
@@ -805,17 +659,11 @@ public class ProcessInstance {
     public void shutdown() {
         manualStopRequested.set(true);
         cancelPendingRestart();
-        if (outputFlushTask != null) {
-            outputFlushTask.cancel(false);
-            outputFlushTask = null;
-        }
         try {
             stopInternal(false, false);
         } catch (Exception e) {
             LOGGER.warn("[{}] Error while stopping instance during shutdown", instanceId, e);
         }
-        pendingOutput.clear();
-        immersiveSubscribers.clear();
         statusSubscribers.clear();
         statusRequestTimes.clear();
         shutdownExecutor(scheduler);
