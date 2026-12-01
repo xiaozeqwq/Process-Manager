@@ -1071,7 +1071,7 @@ private static int executeHashSet(CommandContext<CommandSourceStack> ctx) throws
                 if (ext.status() == ExtensionStatus.SUCCESS) {
                     if ("ciphers".equals(ext.folder())) {
                         sb.append(", cipher ids=").append(ext.cipherIds().isEmpty() ? "(none)" : ext.cipherIds());
-                    } else if ("ssh-ext".equals(ext.folder())) {
+                    } else if (ext.folder().startsWith("ssh-ext/")) {
                         sb.append(", transport id=").append(ext.transportId());
                     }
                 } else {
@@ -1083,7 +1083,7 @@ private static int executeHashSet(CommandContext<CommandSourceStack> ctx) throws
         sb.append("\nEffective transport algorithms:\n");
         List<SshTransportCustomizer> customizers = com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader.getTransportCustomizers();
         if (customizers.isEmpty()) {
-            sb.append("  (using built-in sshd 2.13.2 defaults)\n");
+            sb.append("  (using built-in sshd 3.0.0 defaults)\n");
         } else {
             for (SshTransportCustomizer c : customizers) {
                 sb.append("  - ").append(c.id()).append(":\n");
@@ -1095,6 +1095,9 @@ private static int executeHashSet(CommandContext<CommandSourceStack> ctx) throws
                 }
                 if (!c.macAlgorithms().isEmpty()) {
                     sb.append("    MAC: ").append(c.macAlgorithms()).append("\n");
+                }
+                if (!c.compressionAlgorithms().isEmpty()) {
+                    sb.append("    compression: ").append(c.compressionAlgorithms()).append("\n");
                 }
                 if (!c.signatureAlgorithms().isEmpty()) {
                     sb.append("    signature: ").append(c.signatureAlgorithms()).append("\n");

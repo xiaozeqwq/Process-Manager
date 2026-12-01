@@ -79,12 +79,12 @@ class ExtensionFolderLoaderTest {
             zos.closeEntry();
         }
         ExtensionFolderLoader.loadJar(jar,
-                "META-INF/services/com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer", "ssh-ext");
+                "META-INF/services/com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer", "ssh-ext/kex");
         List<LoadedExtension> loaded = ExtensionFolderLoader.getLoadedExtensions();
         assertEquals(1, loaded.size());
         LoadedExtension ext = loaded.get(0);
         assertEquals("bad.jar", ext.jarName());
-        assertEquals("ssh-ext", ext.folder());
+        assertEquals("ssh-ext/kex", ext.folder());
         assertEquals(ExtensionStatus.FAILED, ext.status());
         assertNotNull(ext.error());
     }

@@ -205,10 +205,10 @@ PM 主模组因 JNA 原生库冲突付出过三个作废版本的代价，模块
 2. **必须带第三方库时**：使用 gradle shadow 重定位到模块私有包
    （如 `com.example.pmcipher.shadow.de.jargon2`），再通过 SPI 文件暴露实现类。
 3. **绝对禁止引入或触碰**：`com.sun.jna`、`com.pty4j`、`net.i2p.crypto.eddsa`、
-   `org.apache.sshd` —— 这些与 PM 主模组强绑定（部分不可重定位），重复类会导致
+   `org.apache.sshd`、`org.bouncycastle` —— 这些与 PM 主模组强绑定（部分不可重定位），重复类会导致
    `UnsatisfiedLinkError` / NeoForge 模块包冲突。
 4. **禁止打包** `com.xiaoze_qwq_.processmanager.crypto` 接口类本身。
-5. 产出后必须 `unzip -l` 自检：包根目录不得出现 `com/sun/jna`、`org/apache/sshd`、
+5. 产出后必须 `unzip -l` 自检：包根目录不得出现 `com/sun/jna`、`org/apache/sshd`、`org/bouncycastle`、
    `com/xiaoze_qwq_/processmanager`（实现类放在自己的包内）。
 
 ## 五、构建产物
@@ -230,18 +230,34 @@ PM 主模组因 JNA 原生库冲突付出过三个作废版本的代价，模块
 任何一步失败，检查：SPI 文件名拼写、jar 是否放在 `ciphers/` 文件夹内（而非 mods/）、
 启动日志中的 PM-Ext 加载警告、第三方库是否发生包冲突。
 
-## 七、SSH 传输算法自定义（ssh-ext/）
+## 七、SSH 传输算法自定义（ssh-ext/ 四个子文件夹）
 
 除密码哈希算法外，PM 还支持在服务器根目录下的 `ssh-ext/` 文件夹中放置 SSH 传输自定义 jar，
-用于定制 SSH 握手时的密钥交换（KEX）、会话加密套件、MAC、签名算法与主机密钥规范。
-jar 中需声明 `META-INF/services/com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer`。
+用于定制 SSH 握手时的加密算法（Ciphers）、密钥交换（KEX）、消息认证码（MAC）、压缩算法（Compression）、
+签名算法与主机密钥规范。四个算法类别分别放在独立的子文件夹中，每个 jar 一个子文件夹：
+
+```
+ssh-ext/
+├── ciphers/        加密算法（Ciphers）自定义 jar     -> skills/ssh-ext-ciphers/SKILL.md
+├── kex/            密钥交换（KEX）自定义 jar         -> skills/ssh-ext-kex/SKILL.md
+├── mac/            消息认证码（MAC）自定义 jar       -> skills/ssh-ext-mac/SKILL.md
+└── compression/    压缩算法（Compression）自定义 jar -> skills/ssh-ext-compression/SKILL.md
+```
+
+每个 jar 中需声明 `META-INF/services/com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer`，
+实现 `SshTransportCustomizer` 接口并覆盖对应类别的算法列表方法
+（`cipherAlgorithms()` / `kexAlgorithms()` / `macAlgorithms()` / `compressionAlgorithms()` /
+`signatureAlgorithms()`）。
+
+PM 基于 sshd 3.0.0：自定义算法名会在服务启动前被解析为 sshd 内置 factory，
+置于对应 `set*Factories(...)` 列表的**开头**，真正参与 SSH 协商；
+无法解析的名称会被跳过并记录 WARN。sshd 3.0.0 默认 KEX 列表已包含后量子混合算法
+（`mlkem768x25519-sha256`、`sntrup761x25519-sha512` 等，需 Bouncy Castle，PM fat jar 已内置）。
 
 打包约束：
-- 与密码算法 jar 相同的 red line：不得打包 `org.apache.sshd`、`com.sun.jna`、`net.i2p.crypto.eddsa`、
-  `com.xiaoze_qwq_.processmanager` 接口类本身。
-
-注意：当前 sshd 2.13.2 不支持设置自定义 KeyExchangeFactory，因此全新的 KEX 算法（如后量子 KEX）
-需先升级 sshd-core 版本；ssh-ext jar 目前可自定义算法名称列表与主机密钥规范两项。
+- 与密码算法 jar 相同的 red line：不得打包 `org.apache.sshd`、`org.bouncycastle`、`com.sun.jna`、
+  `net.i2p.crypto.eddsa`、`com.xiaoze_qwq_.processmanager` 接口类本身
+  （PM 已把 sshd / Bouncy Castle 重定位到 `com.xiaoze_qwq_.processmanager.shadow.*`）。
 
 ## 八、安全红线
 

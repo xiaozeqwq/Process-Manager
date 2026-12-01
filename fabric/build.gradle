@@ -29,18 +29,20 @@ dependencies {
 
     implementation 'com.moandjiezana.toml:toml4j:0.7.2'
     implementation 'commons-codec:commons-codec:1.16.0'
-    implementation('org.apache.sshd:sshd-core:2.13.2') {
+    implementation('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
     implementation('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
     }
     shadow 'com.moandjiezana.toml:toml4j:0.7.2'
     shadow 'commons-codec:commons-codec:1.16.0'
-    shadow('org.apache.sshd:sshd-core:2.13.2') {
+    shadow('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
+    shadow 'org.bouncycastle:bcprov-jdk18on:1.87'
     shadow('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
@@ -86,6 +88,7 @@ shadowJar {
     relocate 'com.google.gson', 'com.xiaoze_qwq_.processmanager.shadow.gson'
     relocate 'com.moandjiezana.toml', 'com.xiaoze_qwq_.processmanager.shadow.toml'
     relocate 'org.apache.sshd', 'com.xiaoze_qwq_.processmanager.shadow.sshd'
+    relocate 'org.bouncycastle', 'com.xiaoze_qwq_.processmanager.shadow.bouncycastle'
     relocate 'at.favre.lib', 'com.xiaoze_qwq_.processmanager.shadow.bcrypt'
     relocate 'org.jetbrains.annotations', 'com.xiaoze_qwq_.processmanager.shadow.annotations'
     relocate 'org.intellij.lang.annotations', 'com.xiaoze_qwq_.processmanager.shadow.intellij.lang.annotations'

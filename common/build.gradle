@@ -12,9 +12,10 @@ dependencies {
 
     compileOnly 'com.moandjiezana.toml:toml4j:0.7.2'
     compileOnly 'commons-codec:commons-codec:1.16.0'
-    compileOnly('org.apache.sshd:sshd-core:2.13.2') {
+    compileOnly('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
+    compileOnly 'org.bouncycastle:bcprov-jdk18on:1.87'
     compileOnly('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
