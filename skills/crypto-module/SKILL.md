@@ -73,7 +73,7 @@ repositories { mavenCentral() }
 
 dependencies {
     // 指向从 GitHub Release 下载的 processmanager fat jar，仅参与编译
-    compileOnly files('libs/processmanager-1.0.13.jar')
+    compileOnly files('libs/processmanager-1.0.16.jar')
     // 模块自身需要的第三方库（如有，需 shadow 重定位到本模块私有包）
     implementation 'org.bouncycastle:bcprov-jdk18on:1.78.1'
 }
@@ -135,7 +135,7 @@ repositories { mavenCentral() }
 
 dependencies {
     // 指向从 GitHub Release 下载的 processmanager fat jar，仅参与编译
-    compileOnly files('libs/processmanager-1.0.13.jar')
+    compileOnly files('libs/processmanager-1.0.16.jar')
     // 模块自身需要的第三方库（如有，需 shadow 重定位到本模块私有包）
     implementation 'org.bouncycastle:bcprov-jdk18on:1.78.1'
 }
