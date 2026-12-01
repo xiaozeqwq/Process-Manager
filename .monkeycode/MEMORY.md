@@ -118,12 +118,41 @@ Entries discovered by the Agent during task execution should follow this format:
   - 更换主机密钥算法时必须更换密钥文件名（如 `pm_ssh_hostkey_ec.ser`），否则会继续加载旧算法密钥
 
 [客户端公钥认证依赖 eddsa]
-- Date: 2026-10-26
-- Context: 实例切换 publickey 认证时需要解析用户的 Ed25519 公钥
+ - Date: 2026-10-26
+ - Context: 实例切换 publickey 认证时需要解析用户的 Ed25519 公钥
+ - Category: Build Methods
+ - Instructions:
+   - 在 fabric/neoforge 的 implementation 与 shadow 中都声明 `net.i2p.crypto:eddsa:0.3.0`
+   - `net.i2p.crypto` 不要重定位：MINA 通过固定类名 `net.i2p.crypto.eddsa.EdDSASecurityProvider` 反射加载该提供者
+
+[sshd 升级到 3.0.0-M7 与后量子 KEX]
+- Date: 2026-12-01
+- Context: 用户要求承担风险升级 SSHD 到 3.0.0 以支持后量子算法；3.0.0 正式版尚未发布，Maven Central 上 3.0.0 最新为里程碑 3.0.0-M7（2026-10-29）
 - Category: Build Methods
 - Instructions:
-  - 在 fabric/neoforge 的 implementation 与 shadow 中都声明 `net.i2p.crypto:eddsa:0.3.0`
-  - `net.i2p.crypto` 不要重定位：MINA 通过固定类名 `net.i2p.crypto.eddsa.EdDSASecurityProvider` 反射加载该提供者
+  - common/fabric/neoforge 的 sshd-core 依赖统一为 `org.apache.sshd:sshd-core:3.0.0-M7`（exclude org.slf4j）
+  - 额外引入 `org.bouncycastle:bcprov-jdk18on:1.82`（implementation + shadow），并新增重定位 `org.bouncycastle` → `com.xiaoze_qwq_.processmanager.shadow.bouncycastle`；sshd 3.0.0 不再反射加载 BC，需 PM 显式 `Security.addProvider`（见 SshServerHost.ensureBouncyCastleRegistered，按重定位后的类名加载）
+  - sshd 3.0.0 的算法列表真正可设置：通过 `setKeyExchangeFactories / setCipherFactories / setMacFactories / setCompressionFactories / setSignatureFactories` 应用自定义，KEX 名需经 `ServerBuilder.DH2KEX` 从 `BuiltinDHFactories` 转换
+  - 3.0.0 默认 KEX 已含后量子混合算法（mlkem768x25519-sha256、sntrup761x25519-sha512 等，需 BC）
+  - ssh-ext 扩展文件夹拆分为 `ssh-ext/ciphers/`、`ssh-ext/kex/`、`ssh-ext/mac/`、`ssh-ext/compression/` 四个子文件夹，每个 jar 一个类别，对应 skills/ssh-ext-*/SKILL.md
+  - sshd 3.0.0-M7 产物仍是 Java 8 字节码（Automatic-Module-Name），与 MC 1.21.1 的 Java 21 运行时兼容
+
+
+- bcprov 版本固定 1.82：1.83+ 的 META-INF/versions/25 含 Java 25 (major 69) class，
+  loom 1.10 内置 ASM 9.7.1 只支持到 major 68，remapJar 会失败；1.82 最高 MRJ 21 (major 65) 且仍含 ML-KEM
+- remapJar 的 classpath 必须排除 sshd-common/sshd-core/bcprov（MRJAR），否则 tiny-remapper
+  为每个 MRJ 版本复制全部 classpath 类导致 'Failed to create service instance'；
+  已在 common/fabric/neoforge 的 build.gradle 中对 remapJar 做 classpath 过滤
+
+[sshd 3.0.0 API 注意事项]
+- Date: 2026-12-01
+- Context: 升级 sshd 2.13.2 → 3.0.0-M7 时核对了 dev_3.0 源码与 3.0.0-M7 jar 的 javap 签名
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - `AuthorizedKeyEntry.resolvePublicKey` 在 3.0.0 有 2 参和 3 参重载，现有 `resolvePublicKey(null, null, null)` 调用仍然合法
+  - `SessionListener.Event` 仍含 `KexCompleted` / `Authenticated`；`CoreModuleProperties` 的 SERVER_IDENTIFICATION / MAX_AUTH_REQUESTS / AUTH_TIMEOUT / IDLE_TIMEOUT 仍在
+  - `SimpleGeneratorHostKeyProvider(Path)` + `setAlgorithm/setKeySize` 仍在；`RejectAllForwardingFilter.INSTANCE`、`UserAuthPasswordFactory.INSTANCE`、`UserAuthPublicKeyFactory.INSTANCE` 仍在
+  - 注意 `org.apache.sshd.common.cipher.Cipher` / `mac.Mac` / `signature.Signature` 是 sshd 自己的接口，与 `javax.crypto.*` 同名，合并 factory 列表时必须 import sshd 的版本
 
 [CI 触发与合并流程]
 - Date: 2026-11-06

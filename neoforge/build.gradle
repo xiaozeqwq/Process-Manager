@@ -29,18 +29,20 @@ dependencies {
 
     implementation 'com.moandjiezana.toml:toml4j:0.7.2'
     implementation 'commons-codec:commons-codec:1.16.0'
-    implementation('org.apache.sshd:sshd-core:2.13.2') {
+    implementation('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.82'
     implementation('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
     }
     shadow 'com.moandjiezana.toml:toml4j:0.7.2'
     shadow 'commons-codec:commons-codec:1.16.0'
-    shadow('org.apache.sshd:sshd-core:2.13.2') {
+    shadow('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
+    shadow 'org.bouncycastle:bcprov-jdk18on:1.82'
     shadow('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
@@ -85,6 +87,7 @@ shadowJar {
     relocate 'com.google.gson', 'com.xiaoze_qwq_.processmanager.shadow.gson'
     relocate 'com.moandjiezana.toml', 'com.xiaoze_qwq_.processmanager.shadow.toml'
     relocate 'org.apache.sshd', 'com.xiaoze_qwq_.processmanager.shadow.sshd'
+    relocate 'org.bouncycastle', 'com.xiaoze_qwq_.processmanager.shadow.bouncycastle'
     relocate 'at.favre.lib', 'com.xiaoze_qwq_.processmanager.shadow.bcrypt'
     relocate 'org.jetbrains.annotations', 'com.xiaoze_qwq_.processmanager.shadow.annotations'
     relocate 'org.intellij.lang.annotations', 'com.xiaoze_qwq_.processmanager.shadow.intellij.lang.annotations'
@@ -95,6 +98,11 @@ shadowJar {
     exclude 'META-INF/versions/**/module-info.class'
     exclude 'fabric.mod.json'
     exclude 'architectury.common.json'
+    // sshd 3.0.0 的 FileSystemProvider 服务声明指向未重定位的类名，
+    // 重定位后会失效；PM 不使用 sshd 的 RootedFileSystem，直接排除该服务文件
+    exclude 'META-INF/services/java.nio.file.spi.FileSystemProvider'
+    // bcprov 的 Provider 服务声明同样指向未重定位的类名，排除后由 PM 显式注册重定位后的 BC provider
+    exclude 'META-INF/services/java.security.Provider'
     mergeServiceFiles()
 }
 
@@ -136,6 +144,15 @@ tasks.register('copyJnaDeps', Copy) {
 
 tasks.named('assemble').configure {
     dependsOn remapJar, thinJar, copyJnaDeps
+}
+
+// 同 fabric：排除 multi-release 依赖 jar（sshd-common 3.0.0-M7、bcprov），
+// 避免 tiny-remapper 在 remapJar 时因 MRJ 版本复制全部 classpath 类而失败。
+tasks.named('remapJar') {
+    classpath.setFrom(classpath.filter { f ->
+        def n = f.name
+        !n.contains('sshd-common') && !n.contains('sshd-core') && !n.contains('bcprov')
+    })
 }
 
 components.java {

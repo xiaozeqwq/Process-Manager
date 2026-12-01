@@ -1,41 +1,12 @@
 package com.xiaoze_qwq_.processmanager.network;
 
 import com.xiaoze_qwq_.processmanager.client.ClientCookieStorage;
-import com.xiaoze_qwq_.processmanager.client.gui.ImmersiveConsoleScreen;
 import com.xiaoze_qwq_.processmanager.client.gui.StatusScreen;
-import com.xiaoze_qwq_.processmanager.client.util.ANSITextProcessorClient;
 import dev.architectury.networking.NetworkManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
 public class ClientPacketHandlers {
-
-    public static void handleOutput(OutputPacket msg, NetworkManager.PacketContext ctx) {
-        ctx.queue(() -> Minecraft.getInstance().execute(() -> {
-            for (String line : msg.rawANSI().split("\n", -1)) {
-                ImmersiveConsoleScreen.addLine(msg.instanceId(), ANSITextProcessorClient.toTextComponent(line));
-            }
-        }));
-    }
-
-    public static void handleImmersiveStatus(ImmersiveStatusPacket msg, NetworkManager.PacketContext ctx) {
-        ctx.queue(() -> {
-            Minecraft mc = Minecraft.getInstance();
-            mc.execute(() -> {
-                if (msg.enabled()) {
-                    if (mc.screen instanceof ImmersiveConsoleScreen screen) {
-                        screen.switchToInstance(msg.instanceId(), msg.canInput());
-                    } else {
-                        mc.setScreen(new ImmersiveConsoleScreen(msg.instanceId(), msg.canInput()));
-                    }
-                } else {
-                    if (mc.screen instanceof ImmersiveConsoleScreen screen && screen.getCurrentInstanceId().equals(msg.instanceId())) {
-                        mc.screen.onClose();
-                    }
-                }
-            });
-        });
-    }
 
     public static void handleOpenStatusScreen(OpenStatusScreenPacket msg, NetworkManager.PacketContext ctx) {
         ctx.queue(() -> Minecraft.getInstance().execute(() ->
@@ -53,7 +24,6 @@ public class ClientPacketHandlers {
 
     public static void handleInstanceRemoved(InstanceRemovedPacket msg, NetworkManager.PacketContext ctx) {
         ctx.queue(() -> Minecraft.getInstance().execute(() -> {
-            ImmersiveConsoleScreen.clearInstanceLines(msg.instanceId());
             if (Minecraft.getInstance().screen instanceof StatusScreen screen && screen.getInstanceId().equals(msg.instanceId())) {
                 screen.onClose();
             }

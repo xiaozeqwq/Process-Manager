@@ -15,8 +15,8 @@ Architectury multi-loader mod for Minecraft 1.21.1. Same common sources produce 
 
 Artifacts:
 
-- `neoforge/build/libs/processmanager-1.0.13.jar`
-- `fabric/build/libs/processmanager-1.0.13.jar`
+- `neoforge/build/libs/processmanager-1.0.16.jar`
+- `fabric/build/libs/processmanager-1.0.16.jar`
 
 Both loaders require Architectury API 13.0.8+. Fabric does not declare Fabric API.
 
@@ -77,10 +77,8 @@ server console.
 | `/pm <instance> stop` | authorized | Graceful stop (sends the stop command, then waits) |
 | `/pm <instance> restart` | authorized | Restart the instance |
 | `/pm <instance> forcestop` | authorized | Force kill the instance |
-| `/pm <instance> input <command>` | authorized | Send a command to the instance stdin (must be running) |
+
 | `/pm <instance> status` | authorized | Console: text status. Player: live status GUI (CPU / memory / network) |
-| `/pm <instance> immersive on` | authorized | Subscribe to instance output in the client (unavailable for SSH-enabled instances) |
-| `/pm <instance> immersive off` | anyone | Unsubscribe from instance output |
 | `/pm <instance> set history <lines>` | anyone | Output history buffer limit (1-10000), applies immediately |
 | `/pm <instance> set exitcode <code>` | anyone | Custom exit code (0-255), requires restart |
 | `/pm <instance> set autorestart enable\|disable` | anyone | Toggle auto restart |
@@ -106,9 +104,32 @@ server console.
 
 All passwords are hashed through the pluggable `PasswordCipher` interface.
 Built-in: `bcrypt`, `pbkdf2-sha512`. New algorithms ship as independent SPI
-mod jars discovered via ServiceLoader; the specification for building one lives
-in `skills/crypto-module/SKILL.md`. Switch the default with `/pm hash set`;
-existing hashes keep verifying via automatic format detection.
+jars discovered by scanning the `ciphers/` folder under the server root; the
+specification for building one lives in `skills/crypto-module/SKILL.md`.
+Switch the default with `/pm hash set`; existing hashes keep verifying via
+automatic format detection.
+
+## SSH transport algorithm modules
+
+The embedded SSH server runs on Apache MINA sshd 3.0.0 (with Bouncy Castle,
+so post-quantum hybrid KEX such as `mlkem768x25519-sha256` and
+`sntrup761x25519-sha512` are enabled by default). Custom transport algorithms
+ship as independent SPI jars under the server root, one subfolder per
+category:
+
+```
+ssh-ext/
+├── ciphers/        session ciphers      -> skills/ssh-ext-ciphers/SKILL.md
+├── kex/            key exchange         -> skills/ssh-ext-kex/SKILL.md
+├── mac/            message auth codes   -> skills/ssh-ext-mac/SKILL.md
+└── compression/    compression          -> skills/ssh-ext-compression/SKILL.md
+```
+
+Each jar implements `SshTransportCustomizer`
+(`META-INF/services/com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer`)
+and contributes algorithm names that are prepended to the sshd factory list
+before the server starts. Use `/pm ext list` to inspect loaded extension jars
+and the effective algorithm lists.
 
 ## Dev runs
 

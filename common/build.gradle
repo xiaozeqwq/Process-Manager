@@ -12,9 +12,10 @@ dependencies {
 
     compileOnly 'com.moandjiezana.toml:toml4j:0.7.2'
     compileOnly 'commons-codec:commons-codec:1.16.0'
-    compileOnly('org.apache.sshd:sshd-core:2.13.2') {
+    compileOnly('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
+    compileOnly 'org.bouncycastle:bcprov-jdk18on:1.82'
     compileOnly('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
@@ -37,4 +38,17 @@ tasks.named('test', Test) {
     testLogging {
         events 'passed', 'skipped', 'failed'
     }
+}
+
+// sshd-common 3.0.0-M7 与 bcprov 均为 multi-release jar（含 META-INF/versions/）。
+// loom 的 remapJar 会把 compileClasspath喂给 tiny-remapper 作为 classpath 读取，
+// tiny-remapper 会为每个 MRJ 版本创建 MrjState 并把全部 classpath 类复制进每个高版本 state，
+// 导致 remapJar 失败（Failed to create service instance）。
+// 这些库在 common 中仅为 compileOnly（运行时由 fabric/neoforge 的 shadow 包提供），
+// 从 remapJar 的 classpath 中排除即可，不影响编译。
+tasks.named('remapJar') {
+    classpath.setFrom(classpath.filter { f ->
+        def n = f.name
+        !n.contains('sshd-common') && !n.contains('sshd-core') && !n.contains('bcprov')
+    })
 }

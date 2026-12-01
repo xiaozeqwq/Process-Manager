@@ -21,19 +21,29 @@ import java.util.TreeMap;
  * 扫描服务端根目录下的扩展文件夹，按 jar 独立类加载器加载算法扩展：
  * <ul>
  *   <li>{@code ciphers/} 文件夹：加载 {@link PasswordCipher} SPI 实现，注册到 {@link PasswordCipherRegistry}</li>
- *   <li>{@code ssh-ext/} 文件夹：加载 {@link SshTransportCustomizer} SPI 实现</li>
+ *   <li>{@code ssh-ext/} 文件夹下的四个子文件夹，每个子文件夹加载一种传输算法类别的
+ *       {@link SshTransportCustomizer} SPI 实现：
+ *       <ul>
+ *         <li>{@code ssh-ext/ciphers/} - 会话加密算法（Ciphers）自定义 jar</li>
+ *         <li>{@code ssh-ext/kex/} - 密钥交换算法（KEX）自定义 jar</li>
+ *         <li>{@code ssh-ext/mac/} - 消息认证码（MAC）自定义 jar</li>
+ *         <li>{@code ssh-ext/compression/} - 压缩算法（Compression）自定义 jar</li>
+ *       </ul>
+ *   </li>
  * </ul>
- * 两个文件夹均位于服务端根目录（即配置目录的父目录）。文件夹不存在时静默跳过；
+ * 所有文件夹均位于服务端根目录（即配置目录的父目录）。文件夹不存在时静默跳过；
  * 单个 jar 加载失败只记录警告，不影响其他 jar 或服务器启动。
  */
 public final class ExtensionFolderLoader {
     private static final Logger LOGGER = LoggerFactory.getLogger("PM-Ext");
 
     private static final Path SERVER_ROOT = Paths.get(System.getProperty("user.dir"));
-    /** 密码哈希算法扩展文件夹（服务器根目录/cihpers/）。 */
+    /** 密码哈希算法扩展文件夹（服务器根目录/ciphers/）。 */
     public static final Path CIPHERS_FOLDER = SERVER_ROOT.resolve("ciphers");
-    /** SSH 传输算法扩展文件夹（服务器根目录/ssh-ext/）。 */
+    /** SSH 传输算法扩展根文件夹（服务器根目录/ssh-ext/）。 */
     public static final Path SSH_EXT_FOLDER = SERVER_ROOT.resolve("ssh-ext");
+    /** SSH 传输算法扩展的四个子文件夹名。 */
+    public static final List<String> SSH_EXT_SUBFOLDERS = List.of("ciphers", "kex", "mac", "compression");
 
     private static final String PASSWORD_CIPHER_SPI =
             "META-INF/services/com.xiaoze_qwq_.processmanager.crypto.PasswordCipher";
@@ -42,18 +52,20 @@ public final class ExtensionFolderLoader {
 
     /** 各文件夹下已加载的扩展记录，按文件名字典序。 */
     private static final TreeMap<String, LoadedExtension> LOADED = new TreeMap<>();
-    /** ssh-ext 自定义器实例，按 id 保留（重复 id 首个优先）。 */
+    /** ssh-ext 子文件夹中已注册的传输自定义器实例，按 id 保留（重复 id 首个优先）。 */
     private static final java.util.Map<String, SshTransportCustomizer> CUSTOMIZERS = new java.util.LinkedHashMap<>();
 
     private ExtensionFolderLoader() {
     }
 
-    /** 加载两个扩展文件夹中的所有扩展 jar。可安全多次调用（第二次调用会覆盖记录）。 */
+    /** 加载所有扩展文件夹中的扩展 jar。可安全多次调用（第二次调用会覆盖记录）。 */
     public static synchronized void loadAll() {
         LOADED.clear();
         CUSTOMIZERS.clear();
         loadFolder(CIPHERS_FOLDER, PASSWORD_CIPHER_SPI, "ciphers");
-        loadFolder(SSH_EXT_FOLDER, SSH_TRANSPORT_CUSTOMIZER_SPI, "ssh-ext");
+        for (String sub : SSH_EXT_SUBFOLDERS) {
+            loadFolder(SSH_EXT_FOLDER.resolve(sub), SSH_TRANSPORT_CUSTOMIZER_SPI, "ssh-ext/" + sub);
+        }
         logSummary();
     }
 
@@ -62,7 +74,7 @@ public final class ExtensionFolderLoader {
         return new ArrayList<>(LOADED.values());
     }
 
-    /** ssh-ext 文件夹中已注册的传输自定义器（jar 名字典序）。 */
+    /** ssh-ext 各子文件夹中已注册的传输自定义器（jar 名字典序）。 */
     public static List<SshTransportCustomizer> getTransportCustomizers() {
         return new ArrayList<>(CUSTOMIZERS.values());
     }
@@ -136,24 +148,24 @@ public final class ExtensionFolderLoader {
                     }
                 } catch (Throwable t) {
                     LOGGER.warn("PM-Ext failed to register implementation from {}", jarName, t);
-                    LOADED.put(jarName, new LoadedExtension(jarName, folderName, ExtensionStatus.FAILED,
+                    LOADED.put(jarKey(folderName, jarName), new LoadedExtension(jarName, folderName, ExtensionStatus.FAILED,
                             t.getMessage(), List.of(), null));
                     return;
                 }
             }
         } catch (Throwable t) {
             LOGGER.warn("PM-Ext failed to load jar {}", jarName, t);
-            LOADED.put(jarName, new LoadedExtension(jarName, folderName, ExtensionStatus.FAILED,
+            LOADED.put(jarKey(folderName, jarName), new LoadedExtension(jarName, folderName, ExtensionStatus.FAILED,
                     t.getMessage(), List.of(), null));
             return;
         }
-        String transportId = loadedCount > 0 && "ssh-ext".equals(folderName) ? registeredIds.get(0) : null;
+        String transportId = loadedCount > 0 && folderName.startsWith("ssh-ext") ? registeredIds.get(0) : null;
         if (loadedCount == 0) {
-            LOADED.put(jarName, new LoadedExtension(jarName, folderName, ExtensionStatus.SKIPPED,
+            LOADED.put(jarKey(folderName, jarName), new LoadedExtension(jarName, folderName, ExtensionStatus.SKIPPED,
                     "no SPI implementation found for " + spiResourceName,
                     registeredIds, null));
         } else {
-            LOADED.put(jarName, new LoadedExtension(jarName, folderName, ExtensionStatus.SUCCESS,
+            LOADED.put(jarKey(folderName, jarName), new LoadedExtension(jarName, folderName, ExtensionStatus.SUCCESS,
                     null, registeredIds, transportId));
         }
     }
@@ -162,6 +174,11 @@ public final class ExtensionFolderLoader {
     static void resetForTest() {
         LOADED.clear();
         CUSTOMIZERS.clear();
+    }
+
+    /** 同名 jar 出现在不同子文件夹时，用 folder 前缀区分记录键，避免互相覆盖。 */
+    private static String jarKey(String folderName, String jarName) {
+        return folderName + "/" + jarName;
     }
 
     @SuppressWarnings("unchecked")
