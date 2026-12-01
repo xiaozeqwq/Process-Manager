@@ -32,7 +32,7 @@ dependencies {
     implementation('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.82'
     implementation('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
@@ -42,7 +42,7 @@ dependencies {
     shadow('org.apache.sshd:sshd-core:3.0.0-M7') {
         exclude group: 'org.slf4j'
     }
-    shadow 'org.bouncycastle:bcprov-jdk18on:1.87'
+    shadow 'org.bouncycastle:bcprov-jdk18on:1.82'
     shadow('org.jetbrains.pty4j:pty4j:0.12.13') {
         exclude group: 'org.jetbrains.pty4j', module: 'purejavacomm'
         exclude group: 'org.slf4j'
