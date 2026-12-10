@@ -304,8 +304,10 @@ public class ProcessInstance {
             }
             int eq = arg.indexOf('=');
             if (eq > 0) {
+                // -Dkey=value、--key=value：只保留键名
                 sb.append(arg, 0, eq + 1).append("***");
-            } else if (i + 1 < command.size() && !arg.startsWith("-")) {
+            } else if (i + 1 < command.size()) {
+                // --key value 或单独的 key value：掩码下一个 token
                 sb.append(arg).append(" ***");
                 i++;
             } else {
