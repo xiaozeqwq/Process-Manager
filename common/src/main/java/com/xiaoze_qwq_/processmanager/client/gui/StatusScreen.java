@@ -122,24 +122,27 @@ public class StatusScreen extends Screen {
         int baseY = 20 - scrollY;
 
         int leftMargin = 20;
-        gui.drawString(this.font, Component.literal("Instance: " + instanceId), leftMargin, baseY, 0xFFFFFF, false);
+        gui.drawString(this.font, Component.translatable("pm.status.instance", instanceId), leftMargin, baseY, 0xFFFFFF, false);
         baseY += 15;
         gui.drawString(this.font, Component.translatable("pm.status.uptime", uptime), leftMargin, baseY, 0xAAAAAA, false);
         baseY += 12;
         gui.drawString(this.font, Component.translatable("pm.status.total_traffic", totalRxMB, totalTxMB), leftMargin, baseY, 0xAAAAAA, false);
         baseY += 12;
-        String line = String.format("%s: ↓%.1f KB/s ↑%.1f KB/s | %s: %.1f%% | %s: %.1f MB",
+        gui.drawString(this.font, Component.translatable("pm.status.line",
                 Component.translatable("pm.status.network_speed").getString(),
-                currentDownload, currentUpload,
-                Component.translatable("pm.status.cpu").getString(), currentCpu,
-                Component.translatable("pm.status.memory").getString(), (double) currentMemory);
-        gui.drawString(this.font, line, leftMargin, baseY, 0xCCCCCC, false);
+                String.format(java.util.Locale.ROOT, "%.1f", currentDownload),
+                String.format(java.util.Locale.ROOT, "%.1f", currentUpload),
+                Component.translatable("pm.status.cpu").getString(),
+                String.format(java.util.Locale.ROOT, "%.1f", currentCpu),
+                Component.translatable("pm.status.memory").getString(),
+                String.format(java.util.Locale.ROOT, "%.1f", (double) currentMemory)),
+                leftMargin, baseY, 0xCCCCCC, false);
 
         int chartStartY = baseY + 20 + 15 + 12 + 12 + 20;
-        drawChart(gui, chartStartY, dataTracker.getDownloadSpeeds(), "Download (host, KB/s)", 0xFF3399FF);
-        drawChart(gui, chartStartY + CHART_HEIGHT + CHART_MARGIN, dataTracker.getUploadSpeeds(), "Upload (host, KB/s)", 0xFFFF3333);
-        drawChart(gui, chartStartY + 2 * (CHART_HEIGHT + CHART_MARGIN), dataTracker.getCpuUsages(), "CPU (%)", 0xFF33FF33);
-        drawChart(gui, chartStartY + 3 * (CHART_HEIGHT + CHART_MARGIN), dataTracker.getMemoryUsages(), "Memory (MB)", 0xFFFFAA33);
+        drawChart(gui, chartStartY, dataTracker.getDownloadSpeeds(), Component.translatable("pm.status.chart.download").getString(), 0xFF3399FF);
+        drawChart(gui, chartStartY + CHART_HEIGHT + CHART_MARGIN, dataTracker.getUploadSpeeds(), Component.translatable("pm.status.chart.upload").getString(), 0xFFFF3333);
+        drawChart(gui, chartStartY + 2 * (CHART_HEIGHT + CHART_MARGIN), dataTracker.getCpuUsages(), Component.translatable("pm.status.chart.cpu").getString(), 0xFF33FF33);
+        drawChart(gui, chartStartY + 3 * (CHART_HEIGHT + CHART_MARGIN), dataTracker.getMemoryUsages(), Component.translatable("pm.status.chart.memory").getString(), 0xFFFFAA33);
 
         gui.disableScissor();
         if (totalContentHeight > visibleHeight) {

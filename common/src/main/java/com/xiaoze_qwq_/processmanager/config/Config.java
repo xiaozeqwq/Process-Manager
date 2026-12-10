@@ -372,7 +372,7 @@ public class Config {
         return PasswordCipherRegistry.getDefaultId();
     }
 
-    /** 已注册的全部算法 id（含外部 SPI 模块）。 */
+    /** 已注册的全部算法 id。 */
     public static List<String> getRegisteredHashAlgorithms() {
         return PasswordCipherRegistry.ids();
     }
@@ -410,6 +410,15 @@ public class Config {
     /** 该用户名是否为菜单保留用户名（不区分大小写）。 */
     public static boolean isMenuUsername(String username) {
         return username != null && SSH_MENU_USERNAME.equalsIgnoreCase(username.trim());
+    }
+
+    /** /pm 的一级子命令字面量；实例名与之冲突会导致该实例无法按名称访问，应在加载时拒绝。 */
+    private static final Set<String> RESERVED_COMMAND_NAMES = Set.of(
+            "verify", "reload", "set", "unset", "status", "auth", "menu", "hash");
+
+    /** 实例名是否与 /pm 子命令字面量冲突（不区分大小写）。 */
+    private static boolean isReservedCommandName(String name) {
+        return name != null && RESERVED_COMMAND_NAMES.contains(name.trim().toLowerCase(Locale.ROOT));
     }
 
     /** 某实例是否可作为默认实例：已启用 SSH、使用密码认证且已设置密码。 */
@@ -701,6 +710,13 @@ public class Config {
 
                 if (isMenuUsername(cfg.name)) {
                     ProcessManager.LOGGER.error("Instance '{}' uses the reserved SSH username '{}' as its name. Please rename it. Skipping instance.", id, cfg.name);
+                    it.remove();
+                    continue;
+                }
+
+                if (isReservedCommandName(cfg.name)) {
+                    ProcessManager.LOGGER.error("Instance '{}' uses the reserved command name '{}'. Brigadier matches '/pm {}' to the subcommand, so this instance would be unreachable by name. Please rename it. Skipping instance.",
+                            id, cfg.name, cfg.name);
                     it.remove();
                     continue;
                 }

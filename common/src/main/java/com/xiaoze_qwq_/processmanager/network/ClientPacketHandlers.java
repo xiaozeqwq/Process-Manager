@@ -45,7 +45,7 @@ public class ClientPacketHandlers {
                 ClientCookieStorage.deleteCookie(accountKey);
                 Minecraft mc = Minecraft.getInstance();
                 if (mc.player != null) {
-                    mc.player.sendSystemMessage(Component.literal("[PM] Auto-login failed: " + msg.message()));
+                    mc.player.sendSystemMessage(Component.translatable("pm.autologin.failed", msg.message()));
                 }
             }
         }));

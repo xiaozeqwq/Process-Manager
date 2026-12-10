@@ -72,6 +72,9 @@ public class ProcessInstance {
 
     /** 状态界面超过该时长没有请求即视为已关闭，自动退订。 */
     private static final long STATUS_SUBSCRIPTION_TIMEOUT_MS = 15_000L;
+
+    /** 单行原始输出的最大字节数；超过则强制切分，防止超长无换行输出撑爆内存。 */
+    private static final int MAX_RAW_LINE_BYTES = 64 * 1024;
     private final Map<UUID, Long> statusRequestTimes = new ConcurrentHashMap<>();
 
     // 当前操作状态
@@ -185,7 +188,7 @@ public class ProcessInstance {
                 statusMonitor.start();
             }
 
-            LOGGER.info("[{}] process started: {}", instanceId, String.join(" ", command));
+            LOGGER.info("[{}] process started: {}", instanceId, maskSensitiveArgs(command));
             return true;
         } catch (IOException e) {
             LOGGER.error("[{}] Failed to start process", instanceId, e);
@@ -266,6 +269,11 @@ public class ProcessInstance {
                         lineBuf.reset();
                     } else {
                         lineBuf.write(b);
+                        // 防止被托管进程输出超长无换行行导致内存无限增长（OOM DoS）
+                        if (lineBuf.size() >= MAX_RAW_LINE_BYTES) {
+                            emitRawLine(lineBuf.toByteArray());
+                            lineBuf.reset();
+                        }
                     }
                 }
             }
@@ -282,6 +290,39 @@ public class ProcessInstance {
         String raw = new String(bytes, 0, len, StandardCharsets.UTF_8);
         long now = System.currentTimeMillis();
         outputRing.add(new LogEntry(raw, now));
+    }
+
+    /**
+     * 将启动命令拼接为日志字符串，并对疑似携带敏感信息的参数做脱敏，
+     * 避免密码/令牌等通过进程启动日志泄露（如 -Ddb.password=... 或 --token=...）。
+     */
+    private static String maskSensitiveArgs(List<String> command) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < command.size(); i++) {
+            if (i > 0) sb.append(' ');
+            String arg = command.get(i);
+            String lower = arg.toLowerCase(Locale.ROOT);
+            boolean sensitive = lower.contains("password") || lower.contains("passwd")
+                    || lower.contains("secret") || lower.contains("token")
+                    || lower.contains("apikey") || lower.contains("api_key")
+                    || lower.contains("accesskey") || lower.contains("access_key");
+            if (!sensitive) {
+                sb.append(arg);
+                continue;
+            }
+            int eq = arg.indexOf('=');
+            if (eq > 0) {
+                // -Dkey=value、--key=value：只保留键名
+                sb.append(arg, 0, eq + 1).append("***");
+            } else if (i + 1 < command.size()) {
+                // --key value 或单独的 key value：掩码下一个 token
+                sb.append(arg).append(" ***");
+                i++;
+            } else {
+                sb.append("***");
+            }
+        }
+        return sb.toString();
     }
 
     public boolean isSshEnabled() { return config.sshEnabled; }

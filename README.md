@@ -138,40 +138,22 @@ All mod functionality lives under a single `/pm` command tree.
 
 ## 🔐 Password Hashing Modules
 
-All passwords are hashed through the pluggable `PasswordCipher` interface.
+All passwords are hashed through the built-in `PasswordCipher` implementations.
 
 **Built-in:**
 
 - `bcrypt`
 - `pbkdf2-sha512`
 
-New algorithms ship as independent **SPI jars** discovered by scanning the `ciphers/` folder under the server root. The specification for building one lives in `skills/crypto-module/SKILL.md`.
-
-Switch the default with `/pm hash set`; existing hashes keep verifying via **automatic format detection**.
+For security, Process Manager no longer loads third-party hash-algorithm jars at runtime. Switch the default between the built-in algorithms with `/pm hash set`; existing hashes keep verifying via **automatic format detection**.
 
 ---
 
-## 🌐 SSH Transport Algorithm Modules
+## 🌐 SSH Transport
 
 The embedded SSH server runs on **Apache MINA sshd 3.0.0** (with Bouncy Castle, so post-quantum hybrid KEX such as `mlkem768x25519-sha256` and `sntrup761x25519-sha512` are enabled by default).
 
-Custom transport algorithms ship as independent **SPI jars** under the server root, one subfolder per category:
-
-```text
-ssh-ext/
-├── ciphers/        session ciphers      -> skills/ssh-ext-ciphers/SKILL.md
-├── kex/            key exchange         -> skills/ssh-ext-kex/SKILL.md
-├── mac/            message auth codes   -> skills/ssh-ext-mac/SKILL.md
-└── compression/    compression          -> skills/ssh-ext-compression/SKILL.md
-```
-
-Each jar implements `SshTransportCustomizer`:
-
-```
-META-INF/services/com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer
-```
-
-…and contributes algorithm names that are **prepended** to the sshd factory list before the server starts. Use `/pm ext list` to inspect loaded extension jars and the effective algorithm lists.
+For security, Process Manager no longer loads third-party transport-algorithm jars: the sshd algorithm factories are fixed to the built-in defaults, and there is no `ssh-ext/` scanning or `/pm ext list` command.
 
 ---
 

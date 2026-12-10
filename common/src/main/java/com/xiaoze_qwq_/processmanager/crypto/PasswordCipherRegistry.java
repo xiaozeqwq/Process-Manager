@@ -7,12 +7,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * 密码哈希算法注册表。内置 bcrypt 与 PBKDF2-SHA512 两个实现，
- * 并通过 ExtensionFolderLoader 扫描服务端根目录下的 ciphers/ 文件夹
- * 加载第三方扩展 jar 提供的算法模块。
+ * 密码哈希算法注册表。内置 bcrypt 与 PBKDF2-SHA512 两个实现。
  *
  * <p>新哈希使用 {@link #getDefault()} 指向的算法（由配置 [hashing] algorithm 决定），
  * 校验时按存储格式自动识别算法，因此更换算法后旧哈希仍可校验。</p>
@@ -33,7 +32,7 @@ public final class PasswordCipherRegistry {
     /** 注册算法；id 冲突时保留先注册者并记录告警（内置算法优先）。 */
     public static synchronized void register(PasswordCipher cipher) {
         if (cipher == null || cipher.id() == null || cipher.id().isBlank()) return;
-        String id = cipher.id().trim().toLowerCase(java.util.Locale.ROOT);
+        String id = cipher.id().trim().toLowerCase(Locale.ROOT);
         if (CIPHERS.containsKey(id)) {
             LOGGER.warn("PM-Crypto duplicate cipher id '{}' ignored ({})", id, cipher.getClass().getName());
             return;
@@ -41,16 +40,10 @@ public final class PasswordCipherRegistry {
         CIPHERS.put(id, cipher);
     }
 
-    /** 通过 ExtensionFolderLoader 扫描 ciphers/ 文件夹加载扩展算法；
-     *  单个模块初始化失败不影响其余模块。 */
-    public static void loadFromExtensionFolder() {
-        com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader.loadAll();
-    }
-
     /** 按 id 查找算法，未注册返回 null。 */
     public static PasswordCipher get(String id) {
         if (id == null) return null;
-        return CIPHERS.get(id.trim().toLowerCase(java.util.Locale.ROOT));
+        return CIPHERS.get(id.trim().toLowerCase(Locale.ROOT));
     }
 
     /** 已注册的全部算法 id（保持注册顺序）。 */
@@ -78,7 +71,7 @@ public final class PasswordCipherRegistry {
     /** 切换默认算法（仅影响之后生成的新哈希）；返回是否切换成功。 */
     public static boolean setDefault(String id) {
         if (!isRegistered(id)) return false;
-        defaultId = id.trim().toLowerCase(java.util.Locale.ROOT);
+        defaultId = id.trim().toLowerCase(Locale.ROOT);
         return true;
     }
 

@@ -115,10 +115,13 @@ public class ClientCookieStorage {
     }
 
     private static void writeAll(Properties props) {
-        try (OutputStream out = Files.newOutputStream(cookieFile())) {
+        Path file = cookieFile();
+        try (OutputStream out = Files.newOutputStream(file)) {
             props.store(out, "PM auto-login cookies");
         } catch (IOException ignored) {
         }
+        // 令牌明文落盘，限制为当前用户可读，避免同机其他账户窃取后冒充登录。
+        setRestrictivePermissions(file);
     }
 
     private static void setRestrictivePermissions(Path path) {
