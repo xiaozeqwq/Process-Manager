@@ -72,6 +72,9 @@ public class ProcessInstance {
 
     /** 状态界面超过该时长没有请求即视为已关闭，自动退订。 */
     private static final long STATUS_SUBSCRIPTION_TIMEOUT_MS = 15_000L;
+
+    /** 单行原始输出的最大字节数；超过则强制切分，防止超长无换行输出撑爆内存。 */
+    private static final int MAX_RAW_LINE_BYTES = 64 * 1024;
     private final Map<UUID, Long> statusRequestTimes = new ConcurrentHashMap<>();
 
     // 当前操作状态
@@ -266,6 +269,11 @@ public class ProcessInstance {
                         lineBuf.reset();
                     } else {
                         lineBuf.write(b);
+                        // 防止被托管进程输出超长无换行行导致内存无限增长（OOM DoS）
+                        if (lineBuf.size() >= MAX_RAW_LINE_BYTES) {
+                            emitRawLine(lineBuf.toByteArray());
+                            lineBuf.reset();
+                        }
                     }
                 }
             }
