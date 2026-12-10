@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -941,7 +942,7 @@ public class MenuTuiCommand implements Command {
     private static int[] readSize(Environment env) {
         int c = 80;
         int r = 24;
-        java.util.Map<String, String> e = env.getEnv();
+        Map<String, String> e = env.getEnv();
         if (e != null) {
             c = parseInt(e.get(Environment.ENV_COLUMNS), c);
             r = parseInt(e.get(Environment.ENV_LINES), r);

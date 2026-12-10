@@ -301,7 +301,7 @@ public class ProcessInstance {
         for (int i = 0; i < command.size(); i++) {
             if (i > 0) sb.append(' ');
             String arg = command.get(i);
-            String lower = arg.toLowerCase(java.util.Locale.ROOT);
+            String lower = arg.toLowerCase(Locale.ROOT);
             boolean sensitive = lower.contains("password") || lower.contains("passwd")
                     || lower.contains("secret") || lower.contains("token")
                     || lower.contains("apikey") || lower.contains("api_key")

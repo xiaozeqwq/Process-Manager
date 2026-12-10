@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -31,7 +32,7 @@ public final class PasswordCipherRegistry {
     /** 注册算法；id 冲突时保留先注册者并记录告警（内置算法优先）。 */
     public static synchronized void register(PasswordCipher cipher) {
         if (cipher == null || cipher.id() == null || cipher.id().isBlank()) return;
-        String id = cipher.id().trim().toLowerCase(java.util.Locale.ROOT);
+        String id = cipher.id().trim().toLowerCase(Locale.ROOT);
         if (CIPHERS.containsKey(id)) {
             LOGGER.warn("PM-Crypto duplicate cipher id '{}' ignored ({})", id, cipher.getClass().getName());
             return;
@@ -42,7 +43,7 @@ public final class PasswordCipherRegistry {
     /** 按 id 查找算法，未注册返回 null。 */
     public static PasswordCipher get(String id) {
         if (id == null) return null;
-        return CIPHERS.get(id.trim().toLowerCase(java.util.Locale.ROOT));
+        return CIPHERS.get(id.trim().toLowerCase(Locale.ROOT));
     }
 
     /** 已注册的全部算法 id（保持注册顺序）。 */
@@ -70,7 +71,7 @@ public final class PasswordCipherRegistry {
     /** 切换默认算法（仅影响之后生成的新哈希）；返回是否切换成功。 */
     public static boolean setDefault(String id) {
         if (!isRegistered(id)) return false;
-        defaultId = id.trim().toLowerCase(java.util.Locale.ROOT);
+        defaultId = id.trim().toLowerCase(Locale.ROOT);
         return true;
     }
 
