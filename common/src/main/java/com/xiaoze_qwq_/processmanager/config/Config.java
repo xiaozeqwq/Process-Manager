@@ -372,7 +372,7 @@ public class Config {
         return PasswordCipherRegistry.getDefaultId();
     }
 
-    /** 已注册的全部算法 id（含外部 SPI 模块）。 */
+    /** 已注册的全部算法 id。 */
     public static List<String> getRegisteredHashAlgorithms() {
         return PasswordCipherRegistry.ids();
     }
@@ -414,7 +414,7 @@ public class Config {
 
     /** /pm 的一级子命令字面量；实例名与之冲突会导致该实例无法按名称访问，应在加载时拒绝。 */
     private static final Set<String> RESERVED_COMMAND_NAMES = Set.of(
-            "verify", "reload", "set", "unset", "status", "auth", "menu", "hash", "ext");
+            "verify", "reload", "set", "unset", "status", "auth", "menu", "hash");
 
     /** 实例名是否与 /pm 子命令字面量冲突（不区分大小写）。 */
     private static boolean isReservedCommandName(String name) {
