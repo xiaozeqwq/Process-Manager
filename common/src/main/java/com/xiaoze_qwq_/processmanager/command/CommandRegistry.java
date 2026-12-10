@@ -301,8 +301,9 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         int lines = IntegerArgumentType.getInteger(ctx, "lines");
-        Config.setInstanceField(id, "historyLimit", lines);
+        Config.setInstanceField(iid, "historyLimit", lines);
         inst.getConfig().historyLimit = lines;
         inst.resizeBuffer(lines);
         src.sendSuccess(() -> Component.literal("History limit set to " + lines), false);
@@ -318,8 +319,9 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         int code = IntegerArgumentType.getInteger(ctx, "code");
-        Config.setInstanceField(id, "exitCode", code);
+        Config.setInstanceField(iid, "exitCode", code);
         inst.getConfig().exitCode = code;
         src.sendSuccess(() -> Component.literal("Exit code set to " + code + " (requires restart)"), false);
         return 1;
@@ -335,7 +337,8 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
-        Config.setInstanceField(id, "autoRestart", enabled);
+        String iid = inst.getId();
+        Config.setInstanceField(iid, "autoRestart", enabled);
         inst.getConfig().autoRestart = enabled;
         src.sendSuccess(() -> Component.literal("Auto-restart " + (enabled ? "enabled" : "disabled")), false);
         return 1;
@@ -605,29 +608,30 @@ base.then(hashNode);
         if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         Config.InstanceConfig cfg = inst.getConfig();
         String mode = Config.normalizeSshAuthMode(cfg.sshAuthMode);
         boolean hasPassword = cfg.sshPasswordHash != null && !cfg.sshPasswordHash.isEmpty();
-        int keyCount = Config.countSshAuthorizedKeys(id);
+        int keyCount = Config.countSshAuthorizedKeys(iid);
         boolean ready = Config.isSshAuthReady(cfg);
         boolean sshdRunning = SshServerHost.getPort() > 0;
         src.sendSuccess(() -> Component.literal(
-                "SSH for instance " + id + ": enabled=" + cfg.sshEnabled
+                "SSH for instance " + iid + ": enabled=" + cfg.sshEnabled
                         + ", auth=" + mode
                         + ", credentials=" + (ready ? "ready" : "missing")
                         + ", password=" + (hasPassword ? "set" : "unset")
                         + ", keys=" + keyCount
                         + ", server=" + (sshdRunning ? "running" : "stopped")
-                        + ", sessions=" + SshServerHost.getActiveSessionCount(id)), false);
-        String name = cfg.name == null || cfg.name.isBlank() ? id : cfg.name;
+                        + ", sessions=" + SshServerHost.getActiveSessionCount(iid)), false);
+        String name = cfg.name == null || cfg.name.isBlank() ? iid : cfg.name;
         src.sendSuccess(() -> Component.literal(
-                "Connect with: ssh -p <mc-port> " + id + "@<host>  (instance name: " + name + ")"), false);
+                "Connect with: ssh -p <mc-port> " + iid + "@<host>  (instance name: " + name + ")"), false);
         if (Config.SSH_AUTH_PUBLICKEY.equals(mode)) {
             src.sendSuccess(() -> Component.literal(
-                    "Public keys file: " + Config.getSshAuthorizedKeysPath(id)), false);
+                    "Public keys file: " + Config.getSshAuthorizedKeysPath(iid)), false);
         }
         String defaultId = Config.getSshDefaultInstance();
-        if (id.equals(defaultId)) {
+        if (iid.equals(defaultId)) {
             src.sendSuccess(() -> Component.literal(
                     "This is the SSH default instance: unmatched usernames will require its password."), false);
         } else if (defaultId != null) {
@@ -667,9 +671,10 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         Config.InstanceConfig cfg = inst.getConfig();
         if (!cfg.sshEnabled) {
-            src.sendFailure(Component.literal("Enable SSH for instance " + id + " before making it the default."));
+            src.sendFailure(Component.literal("Enable SSH for instance " + iid + " before making it the default."));
             return 0;
         }
         if (!Config.SSH_AUTH_PASSWORD.equals(Config.normalizeSshAuthMode(cfg.sshAuthMode))) {
@@ -678,16 +683,16 @@ base.then(hashNode);
             return 0;
         }
         if (cfg.sshPasswordHash == null || cfg.sshPasswordHash.isEmpty()) {
-            src.sendFailure(Component.literal("Set an SSH password for instance " + id + " first."));
+            src.sendFailure(Component.literal("Set an SSH password for instance " + iid + " first."));
             return 0;
         }
-        if (!Config.setSshDefaultInstance(id)) {
+        if (!Config.setSshDefaultInstance(iid)) {
             src.sendFailure(Component.literal("Failed to set SSH default instance."));
             return 0;
         }
         ProcessManager.applySshConfigurationChange();
         src.sendSuccess(() -> Component.literal(
-                "SSH default instance set to " + id + ". Unmatched usernames will require this instance's password."), false);
+                "SSH default instance set to " + iid + ". Unmatched usernames will require this instance's password."), false);
         return 1;
     }
 
@@ -710,12 +715,13 @@ base.then(hashNode);
         if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         Config.InstanceConfig cfg = inst.getConfig();
         if (!Config.isSshAuthReady(cfg)) {
             if (Config.SSH_AUTH_PUBLICKEY.equals(Config.normalizeSshAuthMode(cfg.sshAuthMode))) {
-                src.sendFailure(Component.literal("Add a public key first: /pm " + id + " ssh addkey <public-key>"));
+                src.sendFailure(Component.literal("Add a public key first: /pm " + iid + " ssh addkey <public-key>"));
             } else {
-                src.sendFailure(Component.literal("Set an SSH password first: /pm " + id + " ssh setpassword <password>"));
+                src.sendFailure(Component.literal("Set an SSH password first: /pm " + iid + " ssh setpassword <password>"));
             }
             return 0;
         }
@@ -724,26 +730,26 @@ base.then(hashNode);
             return 0;
         }
         boolean wasEnabled = cfg.sshEnabled;
-        if (!Config.setInstanceSshEnabled(id, true)) {
-            src.sendFailure(Component.literal("Failed to enable SSH for instance " + id + "."));
+        if (!Config.setInstanceSshEnabled(iid, true)) {
+            src.sendFailure(Component.literal("Failed to enable SSH for instance " + iid + "."));
             return 0;
         }
         ProcessManager.applySshConfigurationChange();
         if (SshServerHost.getPort() <= 0) {
             // 仅在本次由禁用转为启用时才回滚，避免把原本已启用的实例误关。
             if (!wasEnabled) {
-                Config.setInstanceSshEnabled(id, false);
+                Config.setInstanceSshEnabled(iid, false);
                 ProcessManager.applySshConfigurationChange();
             }
             src.sendFailure(Component.literal("SSH server failed to start. Check the server log."));
             return 0;
         }
         String name = cfg.name == null || cfg.name.isBlank() ? null : cfg.name;
-        String hint = name == null || name.equals(id)
-                ? id + "@<host>"
-                : id + "@<host> or " + name + "@<host>";
+        String hint = name == null || name.equals(iid)
+                ? iid + "@<host>"
+                : iid + "@<host> or " + name + "@<host>";
         src.sendSuccess(() -> Component.literal(
-                "SSH enabled for instance " + id + ". Connect with: ssh -p <mc-port> " + hint), false);
+                "SSH enabled for instance " + iid + ". Connect with: ssh -p <mc-port> " + hint), false);
         return 1;
     }
 
@@ -752,16 +758,17 @@ base.then(hashNode);
         if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         if (inst.isRunning() || !inst.canStartNewOperation()) {
             src.sendFailure(Component.literal("Stop the instance before disabling SSH."));
             return 0;
         }
         boolean wasEnabled = inst.getConfig().sshEnabled;
-        Config.setInstanceSshEnabled(id, false);
+        Config.setInstanceSshEnabled(iid, false);
         if (wasEnabled) {
             ProcessManager.applySshConfigurationChange();
         }
-        src.sendSuccess(() -> Component.literal("SSH disabled for instance " + id + ". Its SSH sessions have been closed."), false);
+        src.sendSuccess(() -> Component.literal("SSH disabled for instance " + iid + ". Its SSH sessions have been closed."), false);
         return 1;
     }
 
@@ -778,21 +785,22 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         String password = StringArgumentType.getString(ctx, "password");
         if (password.length() < 12 || password.length() > 64 || password.trim().isEmpty()) {
             src.sendFailure(Component.literal("SSH password must be 12-64 characters and cannot be blank."));
             return 0;
         }
-        if (!Config.setInstanceSshPassword(id, password)) {
+        if (!Config.setInstanceSshPassword(iid, password)) {
             src.sendFailure(Component.literal("Failed to set SSH password."));
             return 0;
         }
-        Config.InstanceConfig cfg = Config.getInstanceConfig(id);
+        Config.InstanceConfig cfg = Config.getInstanceConfig(iid);
         if (cfg != null && cfg.sshEnabled
                 && Config.SSH_AUTH_PASSWORD.equals(Config.normalizeSshAuthMode(cfg.sshAuthMode))) {
-            ProcessManager.disconnectSshSessions(id);
+            ProcessManager.disconnectSshSessions(iid);
         }
-        src.sendSuccess(() -> Component.literal("SSH password for instance " + id + " has been set (algorithm: "
+        src.sendSuccess(() -> Component.literal("SSH password for instance " + iid + " has been set (algorithm: "
                 + Config.getHashAlgorithm() + ")."), false);
         return 1;
     }
@@ -807,36 +815,37 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         if (inst.isRunning() || !inst.canStartNewOperation()) {
             src.sendFailure(Component.literal("Stop the instance before changing the SSH auth mode."));
             return 0;
         }
         Config.InstanceConfig cfg = inst.getConfig();
-        if (Config.SSH_AUTH_PUBLICKEY.equals(mode) && Config.isSshDefaultInstance(id)) {
+        if (Config.SSH_AUTH_PUBLICKEY.equals(mode) && Config.isSshDefaultInstance(iid)) {
             src.sendFailure(Component.literal(
                     "This instance is the SSH default and must keep password authentication. Set another default first."));
             return 0;
         }
-        if (Config.SSH_AUTH_PUBLICKEY.equals(mode) && Config.countSshAuthorizedKeys(id) == 0) {
-            src.sendFailure(Component.literal("Add a public key first: /pm " + id + " ssh addkey <public-key>"));
+        if (Config.SSH_AUTH_PUBLICKEY.equals(mode) && Config.countSshAuthorizedKeys(iid) == 0) {
+            src.sendFailure(Component.literal("Add a public key first: /pm " + iid + " ssh addkey <public-key>"));
             return 0;
         }
         if (Config.SSH_AUTH_PASSWORD.equals(mode)
                 && (cfg.sshPasswordHash == null || cfg.sshPasswordHash.isEmpty())) {
-            src.sendFailure(Component.literal("Set an SSH password first: /pm " + id + " ssh setpassword <password>"));
+            src.sendFailure(Component.literal("Set an SSH password first: /pm " + iid + " ssh setpassword <password>"));
             return 0;
         }
-        if (!Config.setInstanceSshAuthMode(id, mode)) {
-            src.sendFailure(Component.literal("Failed to change SSH auth mode for instance " + id + "."));
+        if (!Config.setInstanceSshAuthMode(iid, mode)) {
+            src.sendFailure(Component.literal("Failed to change SSH auth mode for instance " + iid + "."));
             return 0;
         }
-        Config.InstanceConfig updated = Config.getInstanceConfig(id);
+        Config.InstanceConfig updated = Config.getInstanceConfig(iid);
         if (updated != null && updated.sshEnabled) {
             ProcessManager.applySshConfigurationChange();
-            ProcessManager.disconnectSshSessions(id);
+            ProcessManager.disconnectSshSessions(iid);
         }
         src.sendSuccess(() -> Component.literal(
-                "SSH auth mode for instance " + id + " set to " + mode + ". Existing sessions were closed."), false);
+                "SSH auth mode for instance " + iid + " set to " + mode + ". Existing sessions were closed."), false);
         return 1;
     }
 
@@ -845,10 +854,11 @@ base.then(hashNode);
         if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
-        List<String> keys = Config.readSshAuthorizedKeys(id);
+        String iid = inst.getId();
+        List<String> keys = Config.readSshAuthorizedKeys(iid);
         if (keys.isEmpty()) {
             src.sendSuccess(() -> Component.literal(
-                    "No SSH public keys configured for instance " + id + ". Add one with: /pm " + id + " ssh addkey <public-key>"), false);
+                    "No SSH public keys configured for instance " + iid + ". Add one with: /pm " + iid + " ssh addkey <public-key>"), false);
             return 1;
         }
         for (int i = 0; i < keys.size(); i++) {
@@ -881,6 +891,7 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         String raw = StringArgumentType.getString(ctx, "key");
         AuthorizedKeyEntry entry;
         PublicKey key;
@@ -896,16 +907,16 @@ base.then(hashNode);
             src.sendFailure(Component.literal("Invalid SSH public key. Expected format: ssh-ed25519 AAAA... comment"));
             return 0;
         }
-        if (!Config.addSshAuthorizedKey(id, entry.toString())) {
+        if (!Config.addSshAuthorizedKey(iid, entry.toString())) {
             src.sendFailure(Component.literal("This public key is already configured or could not be saved."));
             return 0;
         }
-        SshServerHost.invalidateKeyCache(id);
+        SshServerHost.invalidateKeyCache(iid);
         String fingerprint = KeyUtils.getFingerPrint(key);
         String keyType = entry.getKeyType();
-        int total = Config.countSshAuthorizedKeys(id);
+        int total = Config.countSshAuthorizedKeys(iid);
         src.sendSuccess(() -> Component.literal(
-                "Added " + keyType + " key " + fingerprint + " to instance " + id + ". Total keys: " + total), false);
+                "Added " + keyType + " key " + fingerprint + " to instance " + iid + ". Total keys: " + total), false);
         return 1;
     }
 
@@ -918,30 +929,31 @@ base.then(hashNode);
         }
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
+        String iid = inst.getId();
         int index = IntegerArgumentType.getInteger(ctx, "index");
-        if (!Config.removeSshAuthorizedKey(id, index)) {
+        if (!Config.removeSshAuthorizedKey(iid, index)) {
             src.sendFailure(Component.literal("No SSH public key at index " + index + "."));
             return 0;
         }
-        SshServerHost.invalidateKeyCache(id);
-        Config.InstanceConfig cfg = Config.getInstanceConfig(id);
-        boolean noKeysLeft = Config.countSshAuthorizedKeys(id) == 0;
+        SshServerHost.invalidateKeyCache(iid);
+        Config.InstanceConfig cfg = Config.getInstanceConfig(iid);
+        boolean noKeysLeft = Config.countSshAuthorizedKeys(iid) == 0;
         if (noKeysLeft && cfg != null && cfg.sshEnabled
                 && Config.SSH_AUTH_PUBLICKEY.equals(Config.normalizeSshAuthMode(cfg.sshAuthMode))) {
             if (!inst.isRunning() && inst.canStartNewOperation()) {
-                Config.setInstanceSshEnabled(id, false);
+                Config.setInstanceSshEnabled(iid, false);
                 ProcessManager.applySshConfigurationChange();
                 src.sendSuccess(() -> Component.literal(
-                        "Removed key " + index + " from instance " + id
+                        "Removed key " + index + " from instance " + iid
                                 + ". No keys remain, so SSH has been disabled."), false);
                 return 1;
             }
             src.sendSuccess(() -> Component.literal(
-                    "Removed key " + index + " from instance " + id
+                    "Removed key " + index + " from instance " + iid
                             + ". No keys remain, so new logins are rejected until you add a key."), false);
             return 1;
         }
-        src.sendSuccess(() -> Component.literal("Removed SSH public key " + index + " from instance " + id + "."), false);
+        src.sendSuccess(() -> Component.literal("Removed SSH public key " + index + " from instance " + iid + "."), false);
         return 1;
     }
 
