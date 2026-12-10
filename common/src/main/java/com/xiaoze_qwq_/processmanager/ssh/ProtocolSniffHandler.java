@@ -30,6 +30,8 @@ public class ProtocolSniffHandler extends ChannelInboundHandlerAdapter {
     private static final byte[] SSH_PREFIX = new byte[]{'S', 'S', 'H', '-'};
     private static final int CONNECT_TIMEOUT_MILLIS = 5000;
     private static final long SNIFF_TIMEOUT_SECONDS = 10L;
+    /** 桥接建立前最多缓存的待转发数据块数量，超出即断开连接。 */
+    private static final int MAX_PENDING_CHUNKS = 64;
 
     private enum State { UNDECIDED, MINECRAFT, SSH }
 
@@ -182,6 +184,14 @@ public class ProtocolSniffHandler extends ChannelInboundHandlerAdapter {
     private void forwardToSsh(ChannelHandlerContext ctx, ByteBuf buf) {
         Channel target = sshChannel;
         if (target == null) {
+            // 桥接尚未建立：缓存待转发数据。若缓存超限说明对端在桥接建立前疯狂灌数据，
+            // 直接断开，避免无界队列导致内存耗尽。
+            if (pendingToSsh.size() >= MAX_PENDING_CHUNKS) {
+                buf.release();
+                SshAudit.bridgeRejected(bridgeIp, "pending_overflow");
+                closeAll(ctx);
+                return;
+            }
             pendingToSsh.add(buf);
             return;
         }
