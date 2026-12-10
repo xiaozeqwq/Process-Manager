@@ -114,6 +114,30 @@
 - 「executeRestart 同步阻塞主线程」：**误报**。ProcessInstance.restart() 内部已是 CompletableFuture.runAsync(..., scheduler)，调用即返回（ProcessInstance.java:560-573）。
 - 经核对**属实**的项：checkPermission perm 参数未使用（PM-012）、verify 密码无 log-commands 拦截（PM-004）、set 子命令缺鉴权（PM-011，人工报告仅指出"敏感度不一致"，实为完全无鉴权）、parseDuration 溢出/静默回退、实例名与 literal 冲突、resolveInstance 先于权限检查（PM-010）。
 
-## 6. 说明
+## 6. 逐文件严格审查（46 个 Java 文件全覆盖）
 
-本报告基于静态白盒审计，未做动态 POC 验证（sshd 3.0.0-M7 为里程碑版，建议结合实际运行环境复测）。审计依据为 dfyx_code_security_review Skill（五阶段协议、D1-D10 维度、防幻觉要求：所有结论均有代码位置支撑）。第二轮严格模式复核纠正了首轮的若干遗漏与人工审查中的 4 条误报。
+对 `common`(40 主 + 4 测试) + `fabric`(1) + `neoforge`(1) 共 46 个 Java 文件逐一审查，除前述 PM-001..PM-012 外，本轮新增发现并修复：
+
+### [PM-013] PTY 原始输出行缓冲无界 → OOM DoS — 已修复
+- 位置: ProcessInstance.java readRawOutputLoop
+- 描述: `lineBuf` 为无界 ByteArrayOutputStream，被托管进程输出超长无换行行会持续增长直到内存耗尽。
+- 修复: 增加 `MAX_RAW_LINE_BYTES=64KB` 上限，超限强制切分切分落环。
+
+### [PM-014] 协议嗅探预桥接队列无界 → 内存耗尽 — 已修复
+- 位置: ProtocolSniffHandler.java forwardToSsh
+- 描述: 桥接建立前 `pendingToSsh` 无界；对端在桥接建立前灌数据可撑大队列。
+- 修复: 上限 `MAX_PENDING_CHUNKS=64`，超限释放并断开。
+
+### [PM-015] 按实例名解析后仍用原始输入调 Config（功能缺陷） — 已修复
+- 位置: CommandRegistry.java 全部 SSH / set 处理器
+- 描述: `resolveInstance` 支持按名称解析，但随后 `Config.*(id)` / `SshServerHost.*(id)` 仍用用户原始输入；而 `instances` 以数字 id 为键，按名操作 SSH/set 会静默失败或命中错误键。
+- 修复: 解析后统一用 `inst.getId()`（iid）。
+
+### 低危 / 已清理（非漏洞）
+- `isLogCommandsEnabled` 依赖进程 CWD 的 `server.properties`，CWD 非服务器根目录时 fail-open（纵深防御弱点，改动面大暂记）。
+- `executeStatusOverview` 控制台分支逐行 sendSuccess 会刷屏（可用性）。
+- `Config.getRegisteredHashAlgorithms` 过时注释、`RESERVED_COMMAND_NAMES` 残留 "ext" —— 已随 jar 加载删除一并清理。
+
+## 7. 说明
+
+本报告基于静态白盒审计，未做动态 POC 验证（sshd 3.0.0-M7 为里程碑版，建议结合实际运行环境复测）。审计依据为 dfyx_code_security_review Skill（五阶段协议、D1-D10 维度、防幻觉要求：所有结论均有代码位置支撑）。第二轮严格模式复核纠正了首轮的若干遗漏与人工审查中的 4 条误报；第三轮逐文件审查新增 PM-013/014/015 并修复。所有改动经 GitHub Actions（Compile/Test/Fabric/NeoForge）验证通过。
