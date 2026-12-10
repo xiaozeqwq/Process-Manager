@@ -33,7 +33,7 @@ public class SessionManager {
     private static final Path AUTH_FILE = Platform.getConfigFolder().resolve("pm_auth.toml");
     private static final long DEFAULT_AUTH_DURATION_MS = 24L * 60L * 60L * 1000L;
 
-    /** 已撤销 token 允许旧 token 换新的宽限期（毫秒） */
+    /** 已撤销 token 作为墓碑保留的时长（毫秒），到期即可从内存清除。 */
     private static final long REVOKED_TOKEN_GRACE_MS = 5000L;
 
     private final Map<UUID, AuthCookie> cookies = new ConcurrentHashMap<>();
@@ -41,7 +41,7 @@ public class SessionManager {
     // ==================== Cookie 令牌（HMAC-SHA256） ====================
     /** token(hex) -> SessionCookie，token = HMAC(serialize(cookie)) */
     private final Map<String, SessionCookie> cookieMap = new ConcurrentHashMap<>();
-    /** 最近撤销的 token -> 撤销时间与原始 cookie，用于 5 秒内旧 token 换取新 token */
+    /** 已撤销的 token 墓碑表，用于拒绝已撤销 token 的再次使用；到期后清理。 */
     private final Map<String, RevokedToken> recentlyRevokedTokens = new ConcurrentHashMap<>();
     private final byte[] secret;
     private final ScheduledExecutorService revocationCleaner;
@@ -217,7 +217,7 @@ public class SessionManager {
     /**
      * 校验 Cookie 令牌。校验通过返回 CookieValidation（cookie 非 null）；
      * 校验失败返回 success=false 的 CookieValidation。
-     * 若令牌为最近 5 秒内被撤销的旧令牌，会重新签发新令牌并通过 CookieValidation.newToken 返回。
+     * 已撤销的令牌一律失败，不再提供换新宽限期。
      */
     public CookieValidation validateCookie(String token, String clientDeviceId, String expectedServerAddress) {
         if (token == null || token.isEmpty()) return CookieValidation.failure();
@@ -243,38 +243,12 @@ public class SessionManager {
                     && !expectedServerAddress.equals(cookie.serverAddress())) {
                 return CookieValidation.failure();
             }
-            // 旧 token 重试（最近被撤销）
-            RevokedToken revoked = recentlyRevokedTokens.get(token);
-            if (revoked != null) {
-                if (now - revoked.revokedAt() <= REVOKED_TOKEN_GRACE_MS) {
-                    cookieMap.remove(token);
-                    recentlyRevokedTokens.remove(token);
-                    return reissue(cookie, clientDeviceId);
-                } else {
-                    cookieMap.remove(token);
-                    recentlyRevokedTokens.remove(token);
-                    return CookieValidation.failure();
-                }
-            }
             // 首次验证通过
             return new CookieValidation(cookie, null, 0);
         }
-        // 令牌不在 cookieMap：检查是否为最近撤销的旧令牌（5 秒内允许换新）
-        RevokedToken revoked = recentlyRevokedTokens.get(token);
-        if (revoked != null && revoked.cookie() != null) {
-            SessionCookie old = revoked.cookie();
-            if (now - revoked.revokedAt() <= REVOKED_TOKEN_GRACE_MS) {
-                if (clientDeviceId == null || clientDeviceId.isEmpty()) return CookieValidation.failure();
-                // 已绑定设备的旧令牌必须匹配设备；未绑定的旧令牌允许在此完成绑定
-                if (!old.deviceId().isEmpty() && !clientDeviceId.equals(old.deviceId())) {
-                    return CookieValidation.failure();
-                }
-                recentlyRevokedTokens.remove(token);
-                return reissue(old, clientDeviceId);
-            } else {
-                recentlyRevokedTokens.remove(token);
-                return CookieValidation.failure();
-            }
+        // 令牌不在 cookieMap：已撤销的令牌不再可用，直接失败（不留换新宽限期）。
+        if (recentlyRevokedTokens.remove(token) != null) {
+            return CookieValidation.failure();
         }
         return CookieValidation.failure();
     }
@@ -286,7 +260,7 @@ public class SessionManager {
     }
 
     /**
-     * 撤销指定令牌。撤销后 5 秒内，该旧令牌仍可用于换取新令牌（平滑过渡）。
+     * 撤销指定令牌。撤销后该令牌立即永久失效。
      */
     public void revokeCookie(String token) {
         SessionCookie cookie = cookieMap.remove(token);
@@ -321,7 +295,7 @@ public class SessionManager {
 
     /**
      * 撤销全部令牌与授权：用于密码被修改或清除后强制所有玩家重新验证。
-     * 已签发的令牌立即失效，不再保留 5 秒宽限期。
+     * 已签发的令牌立即失效。
      */
     public void revokeAllAuthorizations() {
         cookieMap.clear();

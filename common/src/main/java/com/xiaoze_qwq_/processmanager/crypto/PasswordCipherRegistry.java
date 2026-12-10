@@ -10,9 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 密码哈希算法注册表。内置 bcrypt 与 PBKDF2-SHA512 两个实现，
- * 并通过 ExtensionFolderLoader 扫描服务端根目录下的 ciphers/ 文件夹
- * 加载第三方扩展 jar 提供的算法模块。
+ * 密码哈希算法注册表。内置 bcrypt 与 PBKDF2-SHA512 两个实现。
  *
  * <p>新哈希使用 {@link #getDefault()} 指向的算法（由配置 [hashing] algorithm 决定），
  * 校验时按存储格式自动识别算法，因此更换算法后旧哈希仍可校验。</p>
@@ -39,12 +37,6 @@ public final class PasswordCipherRegistry {
             return;
         }
         CIPHERS.put(id, cipher);
-    }
-
-    /** 通过 ExtensionFolderLoader 扫描 ciphers/ 文件夹加载扩展算法；
-     *  单个模块初始化失败不影响其余模块。 */
-    public static void loadFromExtensionFolder() {
-        com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader.loadAll();
     }
 
     /** 按 id 查找算法，未注册返回 null。 */

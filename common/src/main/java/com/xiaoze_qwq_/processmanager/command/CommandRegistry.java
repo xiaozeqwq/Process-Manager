@@ -7,12 +7,7 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.xiaoze_qwq_.processmanager.*;
 import com.xiaoze_qwq_.processmanager.config.Config;
-import com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader;
-import com.xiaoze_qwq_.processmanager.ext.LoadedExtension;
-import com.xiaoze_qwq_.processmanager.ext.ExtensionStatus;
 import com.xiaoze_qwq_.processmanager.network.CookieGrantPacket;
-import com.xiaoze_qwq_.processmanager.ssh.HostKeySpec;
-import com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer;
 import com.xiaoze_qwq_.processmanager.network.OpenStatusScreenPacket;
 import com.xiaoze_qwq_.processmanager.ssh.SshServerHost;
 import net.minecraft.commands.CommandSourceStack;
@@ -85,40 +80,13 @@ public class CommandRegistry {
                 .then(Commands.literal("set")
                         .then(Commands.literal("history")
                                 .then(Commands.argument("lines", IntegerArgumentType.integer(1, 10000))
-                                        .executes(ctx -> {
-                                            int lines = IntegerArgumentType.getInteger(ctx, "lines");
-                                            String id = getInstanceId(ctx);
-                                            Config.setInstanceField(id, "historyLimit", lines);
-                                            ProcessInstance inst = InstanceManager.getInstance().getInstance(id);
-                                            if (inst != null) {
-                                                inst.getConfig().historyLimit = lines;
-                                                inst.resizeBuffer(lines);
-                                            }
-                                            ctx.getSource().sendSuccess(() -> Component.literal("History limit set to " + lines), false);
-                                            return 1;
-                                        })))
+                                        .executes(ctx -> executeSetHistory(ctx, getInstanceId(ctx)))))
                         .then(Commands.literal("exitcode")
                                 .then(Commands.argument("code", IntegerArgumentType.integer(0, 255))
-                                        .executes(ctx -> {
-                                            int code = IntegerArgumentType.getInteger(ctx, "code");
-                                            String id = getInstanceId(ctx);
-                                            Config.setInstanceField(id, "exitCode", code);
-                                            ctx.getSource().sendSuccess(() -> Component.literal("Exit code set to " + code + " (requires restart)"), false);
-                                            return 1;
-                                        })))
+                                        .executes(ctx -> executeSetExitCode(ctx, getInstanceId(ctx)))))
                         .then(Commands.literal("autorestart")
-                                .then(Commands.literal("enable").executes(ctx -> {
-                                    String id = getInstanceId(ctx);
-                                    Config.setInstanceField(id, "autoRestart", true);
-                                    ctx.getSource().sendSuccess(() -> Component.literal("Auto-restart enabled"), false);
-                                    return 1;
-                                }))
-                                .then(Commands.literal("disable").executes(ctx -> {
-                                    String id = getInstanceId(ctx);
-                                    Config.setInstanceField(id, "autoRestart", false);
-                                    ctx.getSource().sendSuccess(() -> Component.literal("Auto-restart disabled"), false);
-                                    return 1;
-                                })))
+                                .then(Commands.literal("enable").executes(ctx -> executeSetAutoRestart(ctx, getInstanceId(ctx), true)))
+                                .then(Commands.literal("disable").executes(ctx -> executeSetAutoRestart(ctx, getInstanceId(ctx), false))))
                         .then(Commands.literal("help").executes(ctx -> {
                             ctx.getSource().sendSuccess(() -> Component.translatable("pm.set.help.title"), false);
                             return 1;
@@ -166,9 +134,6 @@ public class CommandRegistry {
                         .then(Commands.argument("algorithm", StringArgumentType.word())
                                 .executes(CommandRegistry::executeHashSet)));
 base.then(hashNode);
-        base.then(Commands.literal("ext")
-                .then(Commands.literal("list").executes(CommandRegistry::executeExtList))
-                .executes(CommandRegistry::executeExtList));
         base.executes(ctx -> {
             ctx.getSource().sendSuccess(() -> Component.translatable("pm.help.title"), false);
             return 1;
@@ -187,7 +152,11 @@ base.then(hashNode);
 
     private static boolean isConsole(CommandSourceStack src) { return src.getEntity() == null; }
 
-    private static boolean checkPermission(CommandSourceStack src, String perm) throws CommandSyntaxException {
+    /**
+     * 授权校验：控制台（含 RCON/函数文件）直接放行；玩家必须已通过 /pm verify。
+     * 本项目不实现细粒度权限位——授权即拥有全部 /pm 操作权限，故不接收 perm 参数。
+     */
+    private static boolean requireAuthorized(CommandSourceStack src) {
         if (isConsole(src)) return true;
         ServerPlayer player = src.getPlayer();
         if (player == null) return false;
@@ -207,6 +176,11 @@ base.then(hashNode);
             src.sendFailure(Component.translatable("pm.error.no_password"));
             return 0;
         }
+        // 密码会作为命令参数明文进入日志：log-commands=true 时拒绝，避免密码泄露到服务器日志。
+        if (ProcessManager.isLogCommandsEnabled()) {
+            src.sendFailure(Component.translatable("pm.set.password.log_commands_warning"));
+            return 0;
+        }
         long remaining = Config.getVerifyLockRemaining(uuid);
         if (remaining > 0) {
             src.sendFailure(Component.translatable("pm.error.verify_locked", remaining / 1000));
@@ -214,7 +188,13 @@ base.then(hashNode);
         }
         String pwd = StringArgumentType.getString(ctx, "password");
         CompletableFuture.supplyAsync(() -> Config.verifyPasswordWithLock(uuid, pwd), Config.HASH_EXECUTOR)
-                .thenAccept(ok -> {
+                .whenComplete((ok, err) -> {
+                    if (err != null) {
+                        ProcessManager.LOGGER.warn("Password verification failed unexpectedly", err);
+                        ProcessManager.executeOnServerThread(() ->
+                                src.sendFailure(Component.translatable("pm.error.wrong_password")));
+                        return;
+                    }
                     ProcessManager.executeOnServerThread(() -> {
                         if (ok) {
                             SessionManager mgr = SessionManager.getInstance();
@@ -311,6 +291,56 @@ base.then(hashNode);
         return 1;
     }
 
+    // ==================== /pm <instance> set ...（敏感配置写入，要求授权 + 控制台） ====================
+    private static int executeSetHistory(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        if (!isConsole(src)) {
+            src.sendFailure(Component.literal("For security, change instance settings from the server console only."));
+            return 0;
+        }
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        int lines = IntegerArgumentType.getInteger(ctx, "lines");
+        Config.setInstanceField(id, "historyLimit", lines);
+        inst.getConfig().historyLimit = lines;
+        inst.resizeBuffer(lines);
+        src.sendSuccess(() -> Component.literal("History limit set to " + lines), false);
+        return 1;
+    }
+
+    private static int executeSetExitCode(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        if (!isConsole(src)) {
+            src.sendFailure(Component.literal("For security, change instance settings from the server console only."));
+            return 0;
+        }
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        int code = IntegerArgumentType.getInteger(ctx, "code");
+        Config.setInstanceField(id, "exitCode", code);
+        inst.getConfig().exitCode = code;
+        src.sendSuccess(() -> Component.literal("Exit code set to " + code + " (requires restart)"), false);
+        return 1;
+    }
+
+    private static int executeSetAutoRestart(CommandContext<CommandSourceStack> ctx, String id, boolean enabled)
+            throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        if (!isConsole(src)) {
+            src.sendFailure(Component.literal("For security, change instance settings from the server console only."));
+            return 0;
+        }
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        Config.setInstanceField(id, "autoRestart", enabled);
+        inst.getConfig().autoRestart = enabled;
+        src.sendSuccess(() -> Component.literal("Auto-restart " + (enabled ? "enabled" : "disabled")), false);
+        return 1;
+    }
+
     private static int executeStatusOverview(CommandContext<CommandSourceStack> ctx) {
         var src = ctx.getSource();
         if (isConsole(src)) {
@@ -382,6 +412,10 @@ base.then(hashNode);
         }
         String name = StringArgumentType.getString(ctx, "player");
         long durationMs = parseDuration(StringArgumentType.getString(ctx, "duration"));
+        if (durationMs < 0) {
+            src.sendFailure(Component.literal("Invalid duration. Use e.g. 30m, 12h, 7d (max 365d)."));
+            return 0;
+        }
         ServerPlayer player = src.getServer().getPlayerList().getPlayerByName(name);
         if (player == null) {
             src.sendFailure(Component.translatable("pm.auth.player_not_found", name));
@@ -400,6 +434,10 @@ base.then(hashNode);
         }
         String uuidStr = StringArgumentType.getString(ctx, "uuid");
         long durationMs = parseDuration(StringArgumentType.getString(ctx, "duration"));
+        if (durationMs < 0) {
+            src.sendFailure(Component.literal("Invalid duration. Use e.g. 30m, 12h, 7d (max 365d)."));
+            return 0;
+        }
         UUID uuid;
         try {
             uuid = UUID.fromString(uuidStr);
@@ -437,33 +475,52 @@ base.then(hashNode);
         }
         SessionManager.getInstance().revoke(finalUuid);
         SessionManager.getInstance().revokeCookiesFor(finalUuid);
-        src.sendSuccess(() -> Component.translatable("pm.auth.revoke.success", finalUuid), false);
+        src.sendSuccess(() -> Component.translatable("pm.auth.revoke.success", finalUuid.toString()), false);
         return 1;
     }
 
+    /**
+     * 解析授权时长，支持 s/m/h/d 后缀与纯秒数。非法输入或超出上界（365 天）时返回 -1，
+     * 由调用方明确报错，避免静默回退或 long 溢出后变成负数时长。
+     */
     private static long parseDuration(String input) {
         if (input == null || input.isEmpty()) return SessionManager.defaultDurationMs();
         String s = input.trim().toLowerCase(java.util.Locale.ROOT);
+        long multiplier = 1000L; // 纯数字按秒
+        String numberPart = s;
+        if (s.endsWith("s")) { multiplier = 1000L; numberPart = s.substring(0, s.length() - 1); }
+        else if (s.endsWith("m")) { multiplier = 60_000L; numberPart = s.substring(0, s.length() - 1); }
+        else if (s.endsWith("h")) { multiplier = 3_600_000L; numberPart = s.substring(0, s.length() - 1); }
+        else if (s.endsWith("d")) { multiplier = 86_400_000L; numberPart = s.substring(0, s.length() - 1); }
+        long value;
         try {
-            if (s.endsWith("s")) return Long.parseLong(s.substring(0, s.length() - 1)) * 1000L;
-            if (s.endsWith("m")) return Long.parseLong(s.substring(0, s.length() - 1)) * 60_000L;
-            if (s.endsWith("h")) return Long.parseLong(s.substring(0, s.length() - 1)) * 3_600_000L;
-            if (s.endsWith("d")) return Long.parseLong(s.substring(0, s.length() - 1)) * 86_400_000L;
-            return Long.parseLong(s) * 1000L;
+            value = Long.parseLong(numberPart);
         } catch (NumberFormatException e) {
-            return SessionManager.defaultDurationMs();
+            return -1L;
         }
+        if (value <= 0) return -1L;
+        long result;
+        try {
+            result = Math.multiplyExact(value, multiplier);
+        } catch (ArithmeticException e) {
+            return -1L;
+        }
+        if (result <= 0 || result > MAX_AUTH_DURATION_MS) return -1L;
+        return result;
     }
 
+    /** 授权时长上界：365 天。 */
+    private static final long MAX_AUTH_DURATION_MS = 365L * 86_400_000L;
+
     private static int executeReload(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
-        if (!checkPermission(ctx.getSource(), "pm.reload")) return errorNoPermission(ctx);
+        if (!requireAuthorized(ctx.getSource())) return errorNoPermission(ctx);
         InstanceManager.getInstance().reloadInstances();
         ctx.getSource().sendSuccess(() -> Component.translatable("pm.reload.success"), false);
         return 1;
     }
 
     private static int executeStart(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
-        if (!checkPermission(ctx.getSource(), "pm.start")) return errorNoPermission(ctx);
+        if (!requireAuthorized(ctx.getSource())) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         if (inst.isRunning()) {
@@ -474,13 +531,13 @@ base.then(hashNode);
             warnOtherOperation(ctx, inst);
             return 0;
         }
-        CompletableFuture.runAsync(inst::start);
+        runAsyncLogged("start", inst.getId(), inst::start);
         ctx.getSource().sendSuccess(() -> Component.translatable("pm.start.success"), false);
         return 1;
     }
 
     private static int executeStop(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
-        if (!checkPermission(ctx.getSource(), "pm.stop")) return errorNoPermission(ctx);
+        if (!requireAuthorized(ctx.getSource())) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         if (!inst.isRunning()) {
@@ -491,13 +548,13 @@ base.then(hashNode);
             warnOtherOperation(ctx, inst);
             return 0;
         }
-        CompletableFuture.runAsync(() -> inst.stop(true));
+        runAsyncLogged("stop", inst.getId(), () -> inst.stop(true));
         ctx.getSource().sendSuccess(() -> Component.translatable("pm.stop.success"), false);
         return 1;
     }
 
     private static int executeRestart(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
-        if (!checkPermission(ctx.getSource(), "pm.restart")) return errorNoPermission(ctx);
+        if (!requireAuthorized(ctx.getSource())) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         if (!inst.canStartNewOperation()) {
@@ -510,14 +567,14 @@ base.then(hashNode);
     }
 
     private static int executeForceStop(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
-        if (!checkPermission(ctx.getSource(), "pm.forcestop")) return errorNoPermission(ctx);
+        if (!requireAuthorized(ctx.getSource())) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         if (!inst.canStartNewOperation()) {
             warnOtherOperation(ctx, inst);
             return 0;
         }
-        CompletableFuture.runAsync(() -> inst.forceStop());
+        runAsyncLogged("forcestop", inst.getId(), inst::forceStop);
         ctx.getSource().sendSuccess(() -> Component.translatable("pm.forcestop.success"), false);
         return 1;
     }
@@ -525,13 +582,14 @@ base.then(hashNode);
     private static int executeStatus(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
         var player = src.getPlayer();
+        // 玩家路径先做授权校验，避免未授权玩家通过 not_found / not_in_mode 差异枚举实例。
+        if (player != null && !requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         if (player == null) {
             String status = inst.getStatusMonitor() != null ? inst.getStatusMonitor().getFormattedStatus() : "Monitor not available.";
             src.sendSuccess(() -> Component.literal(status), false);
         } else {
-            if (!checkPermission(src, "pm.status")) return errorNoPermission(ctx);
             ProcessManager.sendToPlayer(player, new OpenStatusScreenPacket(id));
         }
         return 1;
@@ -544,7 +602,7 @@ base.then(hashNode);
 
     private static int executeSshStatus(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         Config.InstanceConfig cfg = inst.getConfig();
@@ -586,7 +644,7 @@ base.then(hashNode);
     private static int executeSshShowDefault(CommandContext<CommandSourceStack> ctx, String id)
             throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         String activeId = Config.getSshDefaultInstance();
         String configuredId = Config.getSshDefaultInstanceConfigured();
         String shown = activeId != null ? activeId : configuredId;
@@ -602,7 +660,7 @@ base.then(hashNode);
     private static int executeSshSetDefault(CommandContext<CommandSourceStack> ctx, String id)
             throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, change the SSH default instance from the server console only."));
             return 0;
@@ -635,7 +693,7 @@ base.then(hashNode);
 
     private static int executeSshClearDefault(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, change the SSH default instance from the server console only."));
             return 0;
@@ -649,7 +707,7 @@ base.then(hashNode);
 
     private static int executeSshEnable(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         Config.InstanceConfig cfg = inst.getConfig();
@@ -665,14 +723,18 @@ base.then(hashNode);
             src.sendFailure(Component.literal("Stop the instance before enabling SSH."));
             return 0;
         }
+        boolean wasEnabled = cfg.sshEnabled;
         if (!Config.setInstanceSshEnabled(id, true)) {
             src.sendFailure(Component.literal("Failed to enable SSH for instance " + id + "."));
             return 0;
         }
         ProcessManager.applySshConfigurationChange();
         if (SshServerHost.getPort() <= 0) {
-            Config.setInstanceSshEnabled(id, false);
-            ProcessManager.applySshConfigurationChange();
+            // 仅在本次由禁用转为启用时才回滚，避免把原本已启用的实例误关。
+            if (!wasEnabled) {
+                Config.setInstanceSshEnabled(id, false);
+                ProcessManager.applySshConfigurationChange();
+            }
             src.sendFailure(Component.literal("SSH server failed to start. Check the server log."));
             return 0;
         }
@@ -687,7 +749,7 @@ base.then(hashNode);
 
     private static int executeSshDisable(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         if (inst.isRunning() || !inst.canStartNewOperation()) {
@@ -705,7 +767,7 @@ base.then(hashNode);
 
     private static int executeSshSetPassword(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, set the SSH password from the server console only."));
             return 0;
@@ -738,7 +800,7 @@ base.then(hashNode);
     private static int executeSshSetAuthMode(CommandContext<CommandSourceStack> ctx, String id, String mode)
             throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, change the SSH auth mode from the server console only."));
             return 0;
@@ -780,7 +842,7 @@ base.then(hashNode);
 
     private static int executeSshListKeys(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         List<String> keys = Config.readSshAuthorizedKeys(id);
@@ -812,7 +874,7 @@ base.then(hashNode);
 
     private static int executeSshAddKey(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, add SSH public keys from the server console only."));
             return 0;
@@ -849,7 +911,7 @@ base.then(hashNode);
 
     private static int executeSshDeleteKey(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ssh")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, remove SSH public keys from the server console only."));
             return 0;
@@ -885,7 +947,7 @@ base.then(hashNode);
 
     private static int executeMenuStatus(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.menu")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         boolean enabled = Config.hasMenuPassword();
         int sessions = SshServerHost.getActiveSessionCount(SshServerHost.MENU_SESSION_ID);
         String connectHint = enabled
@@ -904,7 +966,7 @@ base.then(hashNode);
 
     private static int executeMenuSetPassword(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.menu")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, set the menu password from the server console only."));
             return 0;
@@ -933,7 +995,7 @@ base.then(hashNode);
 
     private static int executeMenuClearPassword(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.menu")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, clear the menu password from the server console only."));
             return 0;
@@ -948,7 +1010,7 @@ base.then(hashNode);
 
     private static int executeHashList(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.hash")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         String current = Config.getHashAlgorithm();
         StringBuilder sb = new StringBuilder("Registered hash algorithms: ");
         java.util.List<String> ids = Config.getRegisteredHashAlgorithms();
@@ -959,14 +1021,13 @@ base.then(hashNode);
         }
         src.sendSuccess(() -> Component.literal(sb.toString()), false);
         src.sendSuccess(() -> Component.literal(
-                "New passwords use the default algorithm; existing hashes keep verifying via automatic format detection. "
-                        + "External modules ship as SPI jars, see skills/crypto-module/SKILL.md."), false);
+                "New passwords use the default algorithm; existing hashes keep verifying via automatic format detection."), false);
         return 1;
     }
 
 private static int executeHashSet(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         var src = ctx.getSource();
-        if (!checkPermission(src, "pm.hash")) return errorNoPermission(ctx);
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
         if (!isConsole(src)) {
             src.sendFailure(Component.literal("For security, change the hash algorithm from the server console only."));
             return 0;
@@ -983,63 +1044,6 @@ private static int executeHashSet(CommandContext<CommandSourceStack> ctx) throws
         return 1;
     }
 
-    private static int executeExtList(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
-        var src = ctx.getSource();
-        if (!checkPermission(src, "pm.ext")) return errorNoPermission(ctx);
-        StringBuilder sb = new StringBuilder();
-        List<LoadedExtension> exts = com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader.getLoadedExtensions();
-        sb.append("Loaded extension jars:\n");
-        if (exts.isEmpty()) {
-            sb.append("  (none)\n");
-        } else {
-            for (LoadedExtension ext : exts) {
-                sb.append("  - ").append(ext.jarName())
-                        .append(" [folder=").append(ext.folder())
-                        .append(", status=").append(ext.status());
-                if (ext.status() == ExtensionStatus.SUCCESS) {
-                    if ("ciphers".equals(ext.folder())) {
-                        sb.append(", cipher ids=").append(ext.cipherIds().isEmpty() ? "(none)" : ext.cipherIds());
-                    } else if (ext.folder().startsWith("ssh-ext/")) {
-                        sb.append(", transport id=").append(ext.transportId());
-                    }
-                } else {
-                    sb.append(", error=").append(ext.error());
-                }
-                sb.append("]\n");
-            }
-        }
-        sb.append("\nEffective transport algorithms:\n");
-        List<SshTransportCustomizer> customizers = com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader.getTransportCustomizers();
-        if (customizers.isEmpty()) {
-            sb.append("  (using built-in sshd 3.0.0 defaults)\n");
-        } else {
-            for (SshTransportCustomizer c : customizers) {
-                sb.append("  - ").append(c.id()).append(":\n");
-                if (!c.kexAlgorithms().isEmpty()) {
-                    sb.append("    KEX: ").append(c.kexAlgorithms()).append("\n");
-                }
-                if (!c.cipherAlgorithms().isEmpty()) {
-                    sb.append("    cipher: ").append(c.cipherAlgorithms()).append("\n");
-                }
-                if (!c.macAlgorithms().isEmpty()) {
-                    sb.append("    MAC: ").append(c.macAlgorithms()).append("\n");
-                }
-                if (!c.compressionAlgorithms().isEmpty()) {
-                    sb.append("    compression: ").append(c.compressionAlgorithms()).append("\n");
-                }
-                if (!c.signatureAlgorithms().isEmpty()) {
-                    sb.append("    signature: ").append(c.signatureAlgorithms()).append("\n");
-                }
-                HostKeySpec spec = c.hostKey();
-                if (spec != null) {
-                    sb.append("    host key: ").append(spec.algorithm()).append(" key size=").append(spec.keySize())
-                            .append(" file=").append(spec.fileName()).append("\n");
-                }
-            }
-        }
-        src.sendSuccess(() -> Component.literal(sb.toString()), false);
-        return 1;
-    }
 
     // 辅助方法：解析实例ID，如果不是数字则按名称查找，找不到发送错误
     private static ProcessInstance resolveInstance(CommandContext<CommandSourceStack> ctx, String id) {
@@ -1061,5 +1065,14 @@ private static int executeHashSet(CommandContext<CommandSourceStack> ctx) throws
     private static int errorNoPermission(CommandContext<CommandSourceStack> ctx) {
         ctx.getSource().sendFailure(Component.translatable("pm.error.not_in_mode"));
         return 0;
+    }
+
+    /** 异步执行实例操作，并把异常记录到日志，避免启动/停止失败被静默吞掉。 */
+    private static void runAsyncLogged(String action, String instanceId, Runnable task) {
+        CompletableFuture.runAsync(task).whenComplete((v, err) -> {
+            if (err != null) {
+                ProcessManager.LOGGER.warn("[{}] {} operation failed", instanceId, action, err);
+            }
+        });
     }
 }

@@ -5,8 +5,6 @@ import com.xiaoze_qwq_.processmanager.ProcessInstance;
 import com.xiaoze_qwq_.processmanager.ProcessManager;
 import com.xiaoze_qwq_.processmanager.config.Config;
 import com.xiaoze_qwq_.processmanager.crypto.PasswordCipherRegistry;
-import com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader;
-import com.xiaoze_qwq_.processmanager.ssh.SshTransportCustomizer;
 import dev.architectury.platform.Platform;
 import org.apache.sshd.core.CoreModuleProperties;
 import org.apache.sshd.server.SshServer;
@@ -21,21 +19,9 @@ import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider;
 import org.apache.sshd.server.session.ServerSession;
 import org.apache.sshd.server.shell.ShellFactory;
 import org.apache.sshd.common.AttributeRepository;
-import org.apache.sshd.common.NamedFactory;
-import org.apache.sshd.common.NamedResource;
-import org.apache.sshd.common.cipher.BuiltinCiphers;
-import org.apache.sshd.common.compression.BuiltinCompressions;
-import org.apache.sshd.common.kex.BuiltinDHFactories;
-import org.apache.sshd.common.kex.KeyExchangeFactory;
-import org.apache.sshd.common.mac.BuiltinMacs;
-import org.apache.sshd.common.signature.BuiltinSignatures;
 import org.apache.sshd.common.session.Session;
 import org.apache.sshd.common.session.SessionListener;
 
-import org.apache.sshd.common.cipher.Cipher;
-import org.apache.sshd.common.compression.Compression;
-import org.apache.sshd.common.mac.Mac;
-import org.apache.sshd.common.signature.Signature;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -171,9 +157,6 @@ public final class SshServerHost {
         CoreModuleProperties.IDLE_TIMEOUT.set(sshd, IDLE_TIMEOUT);
         sshd.addSessionListener(new AuditSessionListener());
 
-        // 应用扩展文件夹中的 SSH 传输算法自定义
-        applyTransportCustomizations();
-
         sshd.start();
         logEffectiveAlgorithms();
 
@@ -197,154 +180,6 @@ public final class SshServerHost {
         restrictFilePermissions(hostKey);
     }
 
-    /** 收集 ssh-ext 各子文件夹中的自定义器，把自定义算法名合并后写入 sshd 3.0.0 的 factory 列表（自定义项在前），并应用主机密钥规范。 */
-    private void applyTransportCustomizations() {
-        List<SshTransportCustomizer> customizers = com.xiaoze_qwq_.processmanager.ext.ExtensionFolderLoader.getTransportCustomizers();
-        if (customizers.isEmpty()) {
-            LOGGER.debug("No transport customizers found; using built-in algorithms");
-            return;
-        }
-
-        List<String> kex = ExtensionFolderLoader.mergeAlgorithmLists(customizers, SshTransportCustomizer::kexAlgorithms);
-        List<String> cipher = ExtensionFolderLoader.mergeAlgorithmLists(customizers, SshTransportCustomizer::cipherAlgorithms);
-        List<String> mac = ExtensionFolderLoader.mergeAlgorithmLists(customizers, SshTransportCustomizer::macAlgorithms);
-        List<String> compression = ExtensionFolderLoader.mergeAlgorithmLists(customizers, SshTransportCustomizer::compressionAlgorithms);
-        List<String> sig = ExtensionFolderLoader.mergeAlgorithmLists(customizers, SshTransportCustomizer::signatureAlgorithms);
-
-        applyKexFactories(kex);
-        applyCipherFactories(cipher);
-        applyMacFactories(mac);
-        applyCompressionFactories(compression);
-        applySignatureFactories(sig);
-
-        // 自定义主机密钥（首个非 null 者生效）
-        for (SshTransportCustomizer c : customizers) {
-            HostKeySpec spec = c.hostKey();
-            if (spec != null) {
-                applyHostKeySpec(spec);
-                break;
-            }
-        }
-    }
-
-    /** 自定义 KEX 算法名置前，未命中内置 factory 的名字会被跳过并告警；空列表保持 sshd 默认。 */
-    private void applyKexFactories(List<String> names) {
-        if (names.isEmpty()) return;
-        List<KeyExchangeFactory> merged = new ArrayList<>();
-        for (String name : names) {
-            BuiltinDHFactories f = findBuiltin(BuiltinDHFactories.values(), name);
-            if (f == null) {
-                LOGGER.warn("PM-Ext unknown KEX algorithm '{}' ignored", name);
-                continue;
-            }
-            // BuiltinDHFactories 是 DHFactory，需经 ServerBuilder.DH2KEX 转成真正的 KeyExchangeFactory
-            KeyExchangeFactory factory = org.apache.sshd.server.ServerBuilder.DH2KEX.apply(f);
-            if (factory == null) {
-                LOGGER.warn("PM-Ext KEX algorithm '{}' cannot be converted to KeyExchangeFactory; ignored", name);
-                continue;
-            }
-            merged.add(factory);
-            LOGGER.info("PM-Ext applied KEX algorithm: {}", f.getName());
-        }
-        merged.addAll(sshd.getKeyExchangeFactories());
-        sshd.setKeyExchangeFactories(merged);
-    }
-
-    private void applyCipherFactories(List<String> names) {
-        if (names.isEmpty()) return;
-        List<NamedFactory<Cipher>> merged = new ArrayList<>();
-        for (String name : names) {
-            BuiltinCiphers f = findBuiltin(BuiltinCiphers.values(), name);
-            if (f == null) {
-                LOGGER.warn("PM-Ext unknown cipher algorithm '{}' ignored", name);
-                continue;
-            }
-            merged.add(f);
-            LOGGER.info("PM-Ext applied cipher algorithm: {}", f.getName());
-        }
-        merged.addAll(sshd.getCipherFactories());
-        sshd.setCipherFactories(merged);
-    }
-
-    private void applyMacFactories(List<String> names) {
-        if (names.isEmpty()) return;
-        List<NamedFactory<Mac>> merged = new ArrayList<>();
-        for (String name : names) {
-            BuiltinMacs f = findBuiltin(BuiltinMacs.values(), name);
-            if (f == null) {
-                LOGGER.warn("PM-Ext unknown MAC algorithm '{}' ignored", name);
-                continue;
-            }
-            merged.add(f);
-            LOGGER.info("PM-Ext applied MAC algorithm: {}", f.getName());
-        }
-        merged.addAll(sshd.getMacFactories());
-        sshd.setMacFactories(merged);
-    }
-
-    private void applyCompressionFactories(List<String> names) {
-        if (names.isEmpty()) return;
-        List<NamedFactory<Compression>> merged = new ArrayList<>();
-        for (String name : names) {
-            BuiltinCompressions f = findBuiltin(BuiltinCompressions.values(), name);
-            if (f == null) {
-                LOGGER.warn("PM-Ext unknown compression algorithm '{}' ignored", name);
-                continue;
-            }
-            merged.add(f);
-            LOGGER.info("PM-Ext applied compression algorithm: {}", f.getName());
-        }
-        merged.addAll(sshd.getCompressionFactories());
-        sshd.setCompressionFactories(merged);
-    }
-
-    private void applySignatureFactories(List<String> names) {
-        if (names.isEmpty()) return;
-        List<NamedFactory<Signature>> merged = new ArrayList<>();
-        for (String name : names) {
-            BuiltinSignatures f = findBuiltin(BuiltinSignatures.values(), name);
-            if (f == null) {
-                LOGGER.warn("PM-Ext unknown signature algorithm '{}' ignored", name);
-                continue;
-            }
-            merged.add(f);
-            LOGGER.info("PM-Ext applied signature algorithm: {}", f.getName());
-        }
-        merged.addAll(sshd.getSignatureFactories());
-        sshd.setSignatureFactories(merged);
-    }
-
-    private static <T extends NamedResource> T findBuiltin(T[] values, String name) {
-        for (T v : values) {
-            if (v.getName().equalsIgnoreCase(name)) return v;
-        }
-        return null;
-    }
-
-    private void applyHostKeySpec(HostKeySpec spec) {
-        if (spec.algorithm() == null || spec.algorithm().isBlank()) {
-            LOGGER.warn("PM-Ext host key spec has blank algorithm; ignored");
-            return;
-        }
-        String algorithm = spec.algorithm().trim();
-        if (!algorithm.matches("(?i)EC|RSA|Ed25519")) {
-            LOGGER.warn("PM-Ext unsupported host key algorithm '{}'; must be EC, RSA, or Ed25519", algorithm);
-            return;
-        }
-        String fileName = spec.fileName();
-        if (fileName == null || fileName.isBlank() || !fileName.contains(algorithm)) {
-            LOGGER.warn("PM-Ext host key fileName '{}' must contain algorithm identifier '{}'; ignored", fileName, algorithm);
-            return;
-        }
-        Path keyPath = Platform.getConfigFolder().resolve(fileName);
-        SimpleGeneratorHostKeyProvider provider = new SimpleGeneratorHostKeyProvider(keyPath);
-        provider.setAlgorithm(algorithm);
-        if (spec.keySize() > 0) {
-            provider.setKeySize(spec.keySize());
-        }
-        sshd.setKeyPairProvider(provider);
-        LOGGER.info("PM-Ext applied custom host key spec: algorithm={}, size={}, file={}", algorithm, spec.keySize(), fileName);
-    }
 
     /** 显式注册 Bouncy Castle JCE provider（若尚未注册），使 sshd 3.0.0 的后量子 KEX 可用。 */
     private static void ensureBouncyCastleRegistered() {
@@ -363,7 +198,7 @@ public final class SshServerHost {
     private void logEffectiveAlgorithms() {
         try {
             List<String> kexNames = new ArrayList<>();
-            for (KeyExchangeFactory f : sshd.getKeyExchangeFactories()) {
+            for (var f : sshd.getKeyExchangeFactories()) {
                 kexNames.add(f.getName());
             }
             LOGGER.info("PM-SSH effective KEX algorithms: {}", kexNames);

@@ -2,8 +2,7 @@ package com.xiaoze_qwq_.processmanager.crypto;
 
 /**
  * 密码哈希算法模块接口。所有 PM 密码（主密码、实例 SSH 密码、菜单密码）
- * 的哈希与校验都通过该接口完成，实现类可通过 Java SPI（META-INF/services）
- * 由独立 mod jar 提供，开发规范见仓库 skills/crypto-module/SKILL.md。
+ * 的哈希与校验都通过该接口完成。内置实现为 bcrypt 与 PBKDF2-SHA512。
  *
  * <p>实现要求：</p>
  * <ul>

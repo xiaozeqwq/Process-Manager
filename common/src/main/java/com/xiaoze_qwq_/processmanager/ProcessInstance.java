@@ -185,7 +185,7 @@ public class ProcessInstance {
                 statusMonitor.start();
             }
 
-            LOGGER.info("[{}] process started: {}", instanceId, String.join(" ", command));
+            LOGGER.info("[{}] process started: {}", instanceId, maskSensitiveArgs(command));
             return true;
         } catch (IOException e) {
             LOGGER.error("[{}] Failed to start process", instanceId, e);
@@ -282,6 +282,37 @@ public class ProcessInstance {
         String raw = new String(bytes, 0, len, StandardCharsets.UTF_8);
         long now = System.currentTimeMillis();
         outputRing.add(new LogEntry(raw, now));
+    }
+
+    /**
+     * 将启动命令拼接为日志字符串，并对疑似携带敏感信息的参数做脱敏，
+     * 避免密码/令牌等通过进程启动日志泄露（如 -Ddb.password=... 或 --token=...）。
+     */
+    private static String maskSensitiveArgs(List<String> command) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < command.size(); i++) {
+            if (i > 0) sb.append(' ');
+            String arg = command.get(i);
+            String lower = arg.toLowerCase(java.util.Locale.ROOT);
+            boolean sensitive = lower.contains("password") || lower.contains("passwd")
+                    || lower.contains("secret") || lower.contains("token")
+                    || lower.contains("apikey") || lower.contains("api_key")
+                    || lower.contains("accesskey") || lower.contains("access_key");
+            if (!sensitive) {
+                sb.append(arg);
+                continue;
+            }
+            int eq = arg.indexOf('=');
+            if (eq > 0) {
+                sb.append(arg, 0, eq + 1).append("***");
+            } else if (i + 1 < command.size() && !arg.startsWith("-")) {
+                sb.append(arg).append(" ***");
+                i++;
+            } else {
+                sb.append("***");
+            }
+        }
+        return sb.toString();
     }
 
     public boolean isSshEnabled() { return config.sshEnabled; }

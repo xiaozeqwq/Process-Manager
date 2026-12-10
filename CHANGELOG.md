@@ -1,5 +1,22 @@
 # Changelog
 
+## 安全加固（261210-fix-security-audit）
+
+**security**
+- 删除运行期 jar 加载：移除 `ExtensionFolderLoader`、`SshTransportCustomizer`、`HostKeySpec`、`LoadedExtension`/`ExtensionStatus` 及 `ciphers/`、`ssh-ext/` 扫描逻辑与 `/pm ext list` 命令。密码哈希仅保留内置 `bcrypt` 与 `pbkdf2-sha512`，SSH 传输算法固定为 sshd 内置默认，杜绝任意 jar 代码执行面。
+- 修复 `/pm <instance> set history|exitcode|autorestart` 未鉴权问题：三个分支统一要求授权并限制为服务器控制台。
+- `/pm verify` 在 `log-commands=true` 时拒绝执行，避免密码明文进入服务器命令日志。
+- 进程启动日志对疑似敏感参数（password/secret/token/apikey 等）脱敏。
+- 撤销的 Cookie 令牌立即永久失效，取消原 5 秒换新宽限期。
+- 客户端 `pm_cookie.dat` 写入后设置 POSIX 600 权限。
+- `checkPermission` 改为语义清晰的 `requireAuthorized`（授权即全权），移除误导性的无效 perm 参数。
+- 授权时长解析增加溢出保护与 365 天上界，非法输入明确报错；异步实例操作增加异常日志兜底。
+- 实例名与 `/pm` 子命令字面量冲突（start/status/reload 等）时加载期拒绝，避免不可达实例。
+- 修复 `ssh enable` 在 sshd 启动失败时可能误关原本已启用实例的回滚逻辑。
+- 移除实例名与保留字/子命令冲突相关文档与 `skills/` 扩展开发规范。
+
+---
+
 Process Manager（原 MCC In Server）全量版本对账，范围 `v1.0.0` → `v1.0.13`。
 
 数据来源：`git log` / `git diff` / tag 树 / GitHub Actions run 记录 / Release 资产清单。
