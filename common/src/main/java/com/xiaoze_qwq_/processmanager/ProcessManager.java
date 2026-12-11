@@ -35,6 +35,12 @@ public class ProcessManager {
     private static ScheduledExecutorService sessionPurger;
 
     public static void init() {
+        // 启动即初始化隔离秘密存储：权限不达标会在此失败关闭（相关凭证一律视为未设置）。
+        try {
+            com.xiaoze_qwq_.processmanager.secret.SecretStore.initialize();
+        } catch (RuntimeException e) {
+            LOGGER.error("[SECURITY] Secret store initialization failed; sensitive credentials will be unavailable", e);
+        }
         NetworkRegistry.register();
         CommandRegistrationEvent.EVENT.register((dispatcher, registry, selection) -> CommandRegistry.register(dispatcher));
         LifecycleEvent.SERVER_STARTED.register(ProcessManager::onServerStarted);

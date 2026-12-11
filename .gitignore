@@ -44,3 +44,10 @@ repo/
 
 ### Leftover loader metadata in common ###
 common/src/main/resources/META-INF/
+
+### Sensitive credentials (never commit) ###
+.pmsecrets/
+pm_secrets.toml
+pmpassword
+pm_secret.key
+
