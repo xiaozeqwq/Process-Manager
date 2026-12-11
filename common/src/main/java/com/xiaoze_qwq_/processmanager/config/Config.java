@@ -623,6 +623,30 @@ public class Config {
         public String sshAuthMode = SSH_AUTH_PASSWORD;
         /** SSH 密码哈希（算法模块化，格式自带算法前缀，默认 bcrypt $2b$），不存明文。 */
         public String sshPasswordHash = "";
+
+        /** 文件完整性监控（File Integrity Monitoring）配置。 */
+        public IntegrityConfig integrity = new IntegrityConfig();
+    }
+
+    /**
+     * 通用、配置驱动的完整性监控设置。保护范围完全由 {@code mode} 与 {@code patterns} 决定，
+     * 不包含任何具体业务文件名。
+     */
+    public static class IntegrityConfig {
+        /** 是否启用完整性监控。 */
+        public boolean enabled = true;
+        /** 匹配模式（Pattern matching）："include" 仅校验白名单，其余值（默认 "exclude"）校验除黑名单外全部。 */
+        public String mode = "exclude";
+        /** Glob 模式列表（受保护文件筛选依据）。 */
+        public java.util.List<String> patterns = new java.util.ArrayList<>();
+
+        public IntegrityConfig copy() {
+            IntegrityConfig c = new IntegrityConfig();
+            c.enabled = enabled;
+            c.mode = mode;
+            c.patterns = new java.util.ArrayList<>(patterns == null ? java.util.List.of() : patterns);
+            return c;
+        }
     }
 
     // ==================== 加载 ====================
@@ -786,6 +810,7 @@ public class Config {
         }
         String sshHashValue = table.getString("sshPasswordHash", "");
         cfg.sshPasswordHash = sshHashValue == null ? "" : sshHashValue;
+        cfg.integrity = parseIntegrityConfig(table.getTable("integrity"));
         if (table.getString("sshUser") != null) {
             ProcessManager.LOGGER.warn("Instance '{}' contains deprecated field 'sshUser' which is ignored.", fallbackId);
         }
@@ -801,7 +826,30 @@ public class Config {
         return cfg;
     }
 
-    /** 文件日志功能已移除，旧配置中的相关字段统一告警忽略。 */
+    /** 解析 [instances.integrity] 子表；缺失时返回默认（启用、exclude、空模式列表）。 */
+    private static IntegrityConfig parseIntegrityConfig(Toml table) {
+        IntegrityConfig cfg = new IntegrityConfig();
+        if (table == null) return cfg;
+        cfg.enabled = table.getBoolean("enabled", true);
+        String mode = table.getString("mode", "exclude");
+        cfg.mode = normalizeIntegrityMode(mode);
+        List<Object> raw = table.getList("patterns");
+        if (raw != null) {
+            for (Object o : raw) {
+                if (o != null) {
+                    String s = String.valueOf(o).trim();
+                    if (!s.isEmpty()) cfg.patterns.add(s);
+                }
+            }
+        }
+        return cfg;
+    }
+
+    /** 归一化匹配模式：仅 "include" 视为白名单，其余一律按 "exclude" 处理（默认放行改为默认保护）。 */
+    public static String normalizeIntegrityMode(String mode) {
+        return "include".equalsIgnoreCase(mode == null ? "" : mode.trim()) ? "include" : "exclude";
+    }
+
     private static void warnDeprecatedLogFields(Toml table, String id) {
         for (String field : List.of("logDirectory", "compressionFormat", "maxArchives", "saveLogTime", "timeFormat")) {
             if (table.toMap().containsKey(field)) {
@@ -843,6 +891,8 @@ public class Config {
         if (cfg.exitCode < 0) cfg.exitCode = defaults.exitCode;
         if (cfg.sshPasswordHash == null) cfg.sshPasswordHash = "";
         cfg.sshAuthMode = normalizeSshAuthMode(cfg.sshAuthMode);
+        if (cfg.integrity == null) cfg.integrity = defaults.integrity == null
+                ? new IntegrityConfig() : defaults.integrity.copy();
     }
 
     // ==================== 保存（全部交给 TomlWriter） ====================
@@ -915,6 +965,16 @@ public class Config {
         m.put("sshEnabled", cfg.sshEnabled);
         m.put("sshAuthMode", normalizeSshAuthMode(cfg.sshAuthMode));
         m.put("sshPasswordHash", cfg.sshPasswordHash == null ? "" : cfg.sshPasswordHash);
+        m.put("integrity", integrityToMap(cfg.integrity));
+        return m;
+    }
+
+    private static Map<String, Object> integrityToMap(IntegrityConfig integrity) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        IntegrityConfig c = integrity == null ? new IntegrityConfig() : integrity;
+        m.put("enabled", c.enabled);
+        m.put("mode", normalizeIntegrityMode(c.mode));
+        m.put("patterns", c.patterns == null ? new ArrayList<>() : new ArrayList<>(c.patterns));
         return m;
     }
 
