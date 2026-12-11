@@ -62,11 +62,6 @@ public class Config {
         return t;
     });
 
-    static {
-        load();
-        verifyFailureCleaner.scheduleWithFixedDelay(Config::purgeVerifyFailures, 5, 5, TimeUnit.MINUTES);
-    }
-
     /** 清理已过锁定时间的验证失败记录，防止 Map 无限增长。 */
     private static void purgeVerifyFailures() {
         long now = System.currentTimeMillis();
@@ -1141,5 +1136,9 @@ public class Config {
                 break;
         }
         saveToml();
+    }
+    static {
+        load();
+        verifyFailureCleaner.scheduleWithFixedDelay(Config::purgeVerifyFailures, 5, 5, TimeUnit.MINUTES);
     }
 }

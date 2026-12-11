@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.19
+
+**修复**
+- 修复启动时加载 `pm_config.toml` 抛 `NullPointerException: RESERVED_COMMAND_NAMES is null` 导致配置被丢弃、回退默认值的问题。
+  根因是 `Config` 的 `static { load(); }` 初始化块位于类中段，早于 `RESERVED_COMMAND_NAMES` 等后置静态字段初始化，`load()` 期间读到 null。
+  现将静态初始化块移至类末尾，确保所有静态字段先完成初始化，配置即可正常加载。
+
+---
+
 ## v1.0.17
 
 **i18n / 代码质量**
