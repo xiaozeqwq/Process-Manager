@@ -141,3 +141,23 @@
 ## 7. 说明
 
 本报告基于静态白盒审计，未做动态 POC 验证（sshd 3.0.0-M7 为里程碑版，建议结合实际运行环境复测）。审计依据为 dfyx_code_security_review Skill（五阶段协议、D1-D10 维度、防幻觉要求：所有结论均有代码位置支撑）。第二轮严格模式复核纠正了首轮的若干遗漏与人工审查中的 4 条误报；第三轮逐文件审查新增 PM-013/014/015 并修复。所有改动经 GitHub Actions（Compile/Test/Fabric/NeoForge）验证通过。
+
+## 8. 文件完整性监控（FIM）模块安全设计评审
+
+新增通用、配置驱动的 `IntegrityMonitor`（`common/.../integrity/IntegrityMonitor.java`），并对抗已知威胁模型做如下加固：
+
+| 威胁 | 缓解措施 | 代码位置 |
+|------|---------|---------|
+| 基线伪造（同改文件+基线） | 基线用 HMAC-SHA256 签名；密钥由全局机密派生且存放于工作目录之外，改基线即签名失效 | `sign` / `readAndVerifyBaseline` |
+| 配置篡改绕过 | 将 mode+patterns 快照哈希写入签名基线，配置变更即 `CONFIG_CHANGED` 拦截 | `settingsHash` / `doVerifyOrInitialize` |
+| 失败放行 | 扫描/权限/基线损坏/签名失败/超时一律 `blocked`（fail-closed） | `verifyOrInitialize` 的 catch 分支 |
+| 启动 TOCTOU / 门闩 | 校验在 `startInternal` 拉进程前同步完成；扫描在独立 `PM-Integrity-Scan` 线程，主线程 `future.get(timeout)` 阻塞等待，超时即拦截；自动启动一律走实例调度线程不阻塞主线程 | `runIntegrityGate` / `InstanceManager` |
+| 符号链接/路径逃逸 | 扫描不 FOLLOW_LINKS、跳过符号链接、`toRealPath` 后校验仍在工作目录内、拒绝非普通文件、相对路径拒绝 `..` | `scanProtectedFiles` / `isInsideRoot` / `toRelativePosix` |
+| 黑名单漏保护 | 提供 include 白名单模式；exclude 为默认放行的语义风险已在配置层明确 | `Settings.includeMode` |
+| 资源耗尽 DoS | 限制文件数、单文件大小、总字节数、单次超时；流式哈希 | 构造参数 / `scanProtectedFiles` |
+| trust 误操作/滥用 | console-only + 两步确认（trust → trust confirm）+ 审计日志；运行中禁止刷新 | `executeIntegrityTrust*` |
+| 基线可被改写 | 基线写入后设只读 POSIX 权限；原子替换 | `restrictReadOnly` / `writeBaseline` |
+
+已知残余风险（威胁模型边界）：与进程同权限且可改写工作目录与配置的攻击者，仍可在“信任刷新”窗口或通过修改配置后走 trust 流程绕过；FIM 需配合 OS 权限、只读挂载与外部审计使用。代码中不含任何具体业务文件名/后缀，保护范围完全由配置模式决定。
+
+验证：GitHub Actions（Compile/Test/Fabric/NeoForge）全部通过。
