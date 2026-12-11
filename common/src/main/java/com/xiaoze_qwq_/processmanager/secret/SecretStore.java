@@ -316,14 +316,17 @@ public final class SecretStore {
                 return;
             }
             List<AclEntry> entries = acl.getAcl();
-            boolean broad = entries.stream().anyMatch(e -> e.type() == AclEntryType.ALLOW
-                    && (e.permissions().contains(AclEntryPermission.READ_DATA)
-                        || e.permissions().contains(AclEntryPermission.WRITE_DATA))
-                    && e.principals().stream().anyMatch(p -> {
-                        String n = p.getName();
-                        return n != null && (n.contains("Everyone") || n.contains("Users")
-                                || n.contains("Authenticated Users"));
-                    }));
+            boolean broad = entries.stream().anyMatch(e -> {
+                if (e.type() != AclEntryType.ALLOW) return false;
+                if (!e.permissions().contains(AclEntryPermission.READ_DATA)
+                        && !e.permissions().contains(AclEntryPermission.WRITE_DATA)) {
+                    return false;
+                }
+                var principal = e.principal();
+                String n = principal == null ? null : principal.getName();
+                return n != null && (n.contains("Everyone") || n.contains("Users")
+                        || n.contains("Authenticated Users"));
+            });
             if (broad || entries.isEmpty()) {
                 ProcessManager.LOGGER.warn(
                         "[SECURITY] .pmsecrets ACL may be too permissive at {}; restrict it to the server account", path);
