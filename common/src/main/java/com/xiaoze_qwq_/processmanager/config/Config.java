@@ -4,6 +4,7 @@ import com.moandjiezana.toml.Toml;
 import com.moandjiezana.toml.TomlWriter;
 import com.xiaoze_qwq_.processmanager.ProcessManager;
 import com.xiaoze_qwq_.processmanager.crypto.PasswordCipherRegistry;
+import com.xiaoze_qwq_.processmanager.secret.SecretStore;
 import dev.architectury.platform.Platform;
 
 import java.io.*;
@@ -16,11 +17,16 @@ import java.util.concurrent.*;
 
 public class Config {
     private static final Path CONFIG_PATH = Platform.getConfigFolder().resolve("pm_config.toml");
-    private static final Path PASSWORD_FILE = Platform.getConfigFolder().resolve("pmpassword");
-    private static final Path SECRET_KEY_FILE = Platform.getConfigFolder().resolve("pm_secret.key");
     private static final Path SSH_KEYS_DIR = Platform.getConfigFolder().resolve(".ssh");
     private static final Path SSH_DEFAULT_FILE = Platform.getConfigFolder().resolve("pm_ssh_default");
     private static volatile byte[] secretKey;
+
+    /**
+     * 敏感凭证文件名引用（仅随机文件名，真实哈希存放于 .pmsecrets/ 内）。为空表示未设置。
+     * 这些引用会持久化到 pm_config.toml，绝不包含明文或哈希本身。
+     */
+    private static volatile String passwordHashFile = "";
+    private static volatile String secretKeyFile = "";
 
     private static final SecureRandom RNG = new SecureRandom();
     public static final int MIN_PASSWORD_LENGTH = 6;
@@ -41,6 +47,8 @@ public class Config {
     /** SSH 保留用户名：登录后进入 TUI 菜单而不是实例控制台。实例名禁止占用。 */
     public static final String SSH_MENU_USERNAME = "menu";
     private static volatile String menuPasswordHash = "";
+    /** 菜单密码在秘密存储中的随机文件名引用（配置仅存此名，绝不存哈希）。 */
+    private static volatile String menuPasswordHashFile = "";
 
     /** 新哈希使用的默认算法 id，必须已在 {@link PasswordCipherRegistry} 注册。 */
     private static volatile String hashAlgorithm = "bcrypt";
@@ -83,9 +91,9 @@ public class Config {
 
     private static void loadOrCreateSecretKey() {
         try {
-            if (Files.exists(SECRET_KEY_FILE)) {
-                String content = new String(Files.readAllBytes(SECRET_KEY_FILE), StandardCharsets.UTF_8).trim();
-                byte[] decoded = Base64.getDecoder().decode(content);
+            SecretStore.initialize();
+            if (secretKeyFile != null && !secretKeyFile.isEmpty() && SecretStore.exists(secretKeyFile)) {
+                byte[] decoded = Base64.getDecoder().decode(SecretStore.read(secretKeyFile));
                 if (decoded.length > 0) {
                     secretKey = decoded;
                     return;
@@ -94,13 +102,17 @@ public class Config {
             byte[] key = new byte[64];
             RNG.nextBytes(key);
             String encoded = Base64.getEncoder().encodeToString(key);
-            if (SECRET_KEY_FILE.getParent() != null) {
-                Files.createDirectories(SECRET_KEY_FILE.getParent());
+            if (secretKeyFile != null && !secretKeyFile.isEmpty()) {
+                SecretStore.overwrite(secretKeyFile, encoded);
+            } else {
+                secretKeyFile = SecretStore.storeNew(encoded);
+                saveToml();
             }
-            Files.write(SECRET_KEY_FILE, encoded.getBytes(StandardCharsets.UTF_8));
-            setFilePermissions600(SECRET_KEY_FILE);
             secretKey = key;
-            ProcessManager.LOGGER.info("Generated new PM secret key at {}", SECRET_KEY_FILE);
+            ProcessManager.LOGGER.info("Generated new PM secret key in isolated secret store.");
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.error("[SECURITY] Secret store unavailable; refusing to load/create secret key", e);
+            secretKey = new byte[0];
         } catch (Exception e) {
             ProcessManager.LOGGER.error("Failed to load or create PM secret key", e);
             secretKey = new byte[0];
@@ -143,14 +155,17 @@ public class Config {
     }
 
     private static void loadPasswordHash() {
-        if (Files.exists(PASSWORD_FILE)) {
-            try {
-                passwordHash = new String(Files.readAllBytes(PASSWORD_FILE), StandardCharsets.UTF_8).trim();
-            } catch (IOException e) {
-                ProcessManager.LOGGER.error("Failed to read pmpassword, password will be empty", e);
-                passwordHash = "";
+        passwordHash = "";
+        if (passwordHashFile == null || passwordHashFile.isEmpty()) {
+            return;
+        }
+        try {
+            SecretStore.initialize();
+            if (SecretStore.exists(passwordHashFile)) {
+                passwordHash = SecretStore.read(passwordHashFile);
             }
-        } else {
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.error("[SECURITY] Failed to read main password from secret store; treating as unset", e);
             passwordHash = "";
         }
     }
@@ -197,22 +212,32 @@ public class Config {
         if (pw == null) return;
         String stored = hashPassword(pw);
         try {
-            Files.write(PASSWORD_FILE, stored.getBytes(StandardCharsets.UTF_8));
+            SecretStore.initialize();
+            if (passwordHashFile != null && !passwordHashFile.isEmpty() && SecretStore.exists(passwordHashFile)) {
+                SecretStore.overwrite(passwordHashFile, stored);
+            } else {
+                passwordHashFile = SecretStore.storeNew(stored);
+                saveToml();
+            }
             passwordHash = stored;
-            ProcessManager.LOGGER.info("Password stored as PBKDF2 hash in pmpassword.");
-        } catch (IOException e) {
-            ProcessManager.LOGGER.error("Failed to write password hash to pmpassword", e);
+            ProcessManager.LOGGER.info("Password stored (hash) in isolated secret store.");
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.error("[SECURITY] Failed to persist password to secret store", e);
         }
     }
 
     public static void clearPassword() {
         try {
-            Files.deleteIfExists(PASSWORD_FILE);
-        } catch (IOException e) {
-            ProcessManager.LOGGER.error("Failed to remove pmpassword", e);
+            if (passwordHashFile != null && !passwordHashFile.isEmpty()) {
+                SecretStore.delete(passwordHashFile);
+            }
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.error("Failed to remove password secret file", e);
         }
+        passwordHashFile = "";
         passwordHash = "";
         verifyFailures.clear();
+        saveToml();
         ProcessManager.LOGGER.info("Password removed.");
     }
 
@@ -248,12 +273,25 @@ public class Config {
                 ? SSH_AUTH_PUBLICKEY : SSH_AUTH_PASSWORD;
     }
 
-    /** 设置某实例的 SSH 密码（用当前默认算法模块哈希后保存到配置）。 */
+    /** 设置某实例的 SSH 密码（用当前默认算法模块哈希后写入隔离秘密存储，配置仅保存随机文件名引用）。 */
     public static boolean setInstanceSshPassword(String id, String plain) {
         InstanceConfig cfg = instances.get(id);
         if (cfg == null || plain == null || plain.isEmpty()) return false;
         if (plain.length() < 12 || plain.length() > 64 || plain.trim().isEmpty()) return false;
-        cfg.sshPasswordHash = hashPassword(plain);
+        String stored = hashPassword(plain);
+        try {
+            SecretStore.initialize();
+            if (cfg.sshPasswordHashFile != null && !cfg.sshPasswordHashFile.isEmpty()
+                    && SecretStore.exists(cfg.sshPasswordHashFile)) {
+                SecretStore.overwrite(cfg.sshPasswordHashFile, stored);
+            } else {
+                cfg.sshPasswordHashFile = SecretStore.storeNew(stored);
+            }
+            cfg.sshPasswordHash = stored;
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.error("[SECURITY] Failed to persist instance SSH password", e);
+            return false;
+        }
         saveToml();
         return true;
     }
@@ -262,6 +300,14 @@ public class Config {
     public static void clearInstanceSshPassword(String id) {
         InstanceConfig cfg = instances.get(id);
         if (cfg == null) return;
+        try {
+            if (cfg.sshPasswordHashFile != null && !cfg.sshPasswordHashFile.isEmpty()) {
+                SecretStore.delete(cfg.sshPasswordHashFile);
+            }
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.warn("Failed to delete instance SSH password secret", e);
+        }
+        cfg.sshPasswordHashFile = "";
         cfg.sshPasswordHash = "";
         if (SSH_AUTH_PASSWORD.equals(normalizeSshAuthMode(cfg.sshAuthMode))) {
             cfg.sshEnabled = false;
@@ -349,13 +395,34 @@ public class Config {
     public static boolean setMenuPassword(String plain) {
         if (plain == null || plain.isEmpty()) return false;
         if (plain.length() < 12 || plain.length() > 64 || plain.trim().isEmpty()) return false;
-        menuPasswordHash = hashPassword(plain);
+        String stored = hashPassword(plain);
+        try {
+            SecretStore.initialize();
+            if (menuPasswordHashFile != null && !menuPasswordHashFile.isEmpty()
+                    && SecretStore.exists(menuPasswordHashFile)) {
+                SecretStore.overwrite(menuPasswordHashFile, stored);
+            } else {
+                menuPasswordHashFile = SecretStore.storeNew(stored);
+            }
+            menuPasswordHash = stored;
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.error("[SECURITY] Failed to persist menu password", e);
+            return false;
+        }
         saveToml();
         return true;
     }
 
     /** 清除菜单密码：菜单登录随即禁用。 */
     public static void clearMenuPassword() {
+        try {
+            if (menuPasswordHashFile != null && !menuPasswordHashFile.isEmpty()) {
+                SecretStore.delete(menuPasswordHashFile);
+            }
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.warn("Failed to delete menu password secret", e);
+        }
+        menuPasswordHashFile = "";
         menuPasswordHash = "";
         saveToml();
     }
@@ -623,6 +690,18 @@ public class Config {
         public String sshAuthMode = SSH_AUTH_PASSWORD;
         /** SSH 密码哈希（算法模块化，格式自带算法前缀，默认 bcrypt $2b$），不存明文。 */
         public String sshPasswordHash = "";
+        /** 该实例 SSH 密码在秘密存储中的随机文件名引用；配置持久化此字段而非哈希本身。 */
+        public String sshPasswordHashFile = "";
+
+        /**
+         * 权限防护确认：是否允许在高权限服务器（root/管理员）下启动本实例的受管进程。
+         * 默认 false（高权限时拒绝启动）。仅能由控制台指令修改。
+         */
+        public boolean allowElevatedRun = false;
+        /**
+         * 确认高权限运行时尝试降权到的低权限用户。为空或不可用时 confirm 无效、仍拒绝启动。
+         */
+        public String privilegedDropUser = "";
 
         /** 文件完整性监控（File Integrity Monitoring）配置。 */
         public IntegrityConfig integrity = new IntegrityConfig();
@@ -686,8 +765,16 @@ public class Config {
 
             Toml menuTable = toml.getTable("menu");
             if (menuTable != null) {
-                String menuHash = menuTable.getString("passwordHash");
-                menuPasswordHash = menuHash == null ? "" : menuHash;
+                String menuHashFile = menuTable.getString("passwordHashFile");
+                menuPasswordHashFile = menuHashFile == null ? "" : menuHashFile.trim();
+            }
+            // 从隔离秘密存储解析菜单密码哈希（失败关闭：读不到即视为未设置）。
+            menuPasswordHash = resolveSecret(menuPasswordHashFile);
+
+            Toml securityTable = toml.getTable("security");
+            if (securityTable != null) {
+                passwordHashFile = blankToEmpty(securityTable.getString("passwordFile"));
+                secretKeyFile = blankToEmpty(securityTable.getString("secretKeyFile"));
             }
 
             defaultConfig = parseInstanceConfig(toml.getTable("default"), "default");
@@ -808,8 +895,18 @@ public class Config {
         } else {
             cfg.sshAuthMode = authMode.trim().toLowerCase(Locale.ROOT);
         }
-        String sshHashValue = table.getString("sshPasswordHash", "");
-        cfg.sshPasswordHash = sshHashValue == null ? "" : sshHashValue;
+        cfg.sshPasswordHashFile = blankToEmpty(table.getString("sshPasswordHashFile"));
+        cfg.allowElevatedRun = table.getBoolean("allowElevatedRun", false);
+        cfg.privilegedDropUser = blankToEmpty(table.getString("privilegedDropUser"));
+        // 从隔离秘密存储解析 SSH 密码哈希（失败关闭：读不到即视为未设置）。
+        cfg.sshPasswordHash = resolveSecret(cfg.sshPasswordHashFile);
+        // 兼容旧版内联字段：检测到即告警并要求迁移（不直接使用，避免哈希留在配置里）。
+        String legacySshHash = table.getString("sshPasswordHash", "");
+        if (legacySshHash != null && !legacySshHash.isBlank()) {
+            ProcessManager.LOGGER.warn("Instance '{}' still stores an inline sshPasswordHash in pm_config.toml; "
+                    + "it is ignored for security. Re-set the SSH password to migrate it into the isolated secret store.",
+                    fallbackId);
+        }
         cfg.integrity = parseIntegrityConfig(table.getTable("integrity"));
         if (table.getString("sshUser") != null) {
             ProcessManager.LOGGER.warn("Instance '{}' contains deprecated field 'sshUser' which is ignored.", fallbackId);
@@ -848,6 +945,23 @@ public class Config {
     /** 归一化匹配模式：仅 "include" 视为白名单，其余一律按 "exclude" 处理（默认放行改为默认保护）。 */
     public static String normalizeIntegrityMode(String mode) {
         return "include".equalsIgnoreCase(mode == null ? "" : mode.trim()) ? "include" : "exclude";
+    }
+
+    /** 从隔离秘密存储解析凭证；引用为空或读取失败（含权限不达标）时返回空串（失败关闭）。 */
+    private static String resolveSecret(String fileRef) {
+        if (fileRef == null || fileRef.isEmpty()) return "";
+        try {
+            SecretStore.initialize();
+            if (!SecretStore.exists(fileRef)) return "";
+            return SecretStore.read(fileRef);
+        } catch (SecretStore.SecretStoreException e) {
+            ProcessManager.LOGGER.error("[SECURITY] Failed to read secret from isolated store; treating as unset", e);
+            return "";
+        }
+    }
+
+    private static String blankToEmpty(String s) {
+        return s == null ? "" : s.trim();
     }
 
     private static void warnDeprecatedLogFields(Toml table, String id) {
@@ -890,6 +1004,7 @@ public class Config {
         if (cfg.historyLimit <= 0) cfg.historyLimit = defaults.historyLimit;
         if (cfg.exitCode < 0) cfg.exitCode = defaults.exitCode;
         if (cfg.sshPasswordHash == null) cfg.sshPasswordHash = "";
+        if (cfg.sshPasswordHashFile == null) cfg.sshPasswordHashFile = "";
         cfg.sshAuthMode = normalizeSshAuthMode(cfg.sshAuthMode);
         if (cfg.integrity == null) cfg.integrity = defaults.integrity == null
                 ? new IntegrityConfig() : defaults.integrity.copy();
@@ -915,8 +1030,14 @@ public class Config {
             root.put("hashing", hashing);
 
             Map<String, Object> menu = new LinkedHashMap<>();
-            menu.put("passwordHash", menuPasswordHash == null ? "" : menuPasswordHash);
+            menu.put("passwordHashFile", menuPasswordHashFile == null ? "" : menuPasswordHashFile);
             root.put("menu", menu);
+
+            // 安全段：仅保存随机文件名引用，绝不含哈希或明文。
+            Map<String, Object> security = new LinkedHashMap<>();
+            security.put("passwordFile", passwordHashFile == null ? "" : passwordHashFile);
+            security.put("secretKeyFile", secretKeyFile == null ? "" : secretKeyFile);
+            root.put("security", security);
 
             root.put("default", instanceToMap(defaultConfig, true));
 
@@ -964,7 +1085,10 @@ public class Config {
         m.put("chartMaxPoints", (long) cfg.chartMaxPoints);
         m.put("sshEnabled", cfg.sshEnabled);
         m.put("sshAuthMode", normalizeSshAuthMode(cfg.sshAuthMode));
-        m.put("sshPasswordHash", cfg.sshPasswordHash == null ? "" : cfg.sshPasswordHash);
+        // 仅保存随机文件名引用，绝不写入 SSH 密码哈希。
+        m.put("sshPasswordHashFile", cfg.sshPasswordHashFile == null ? "" : cfg.sshPasswordHashFile);
+        m.put("allowElevatedRun", cfg.allowElevatedRun);
+        m.put("privilegedDropUser", cfg.privilegedDropUser == null ? "" : cfg.privilegedDropUser);
         m.put("integrity", integrityToMap(cfg.integrity));
         return m;
     }
@@ -984,6 +1108,16 @@ public class Config {
     public static String[] getInstanceIds() { return instances.keySet().toArray(new String[0]); }
     public static boolean instanceExists(String id) { return instances.containsKey(id); }
 
+    /** 持久化权限防护确认（仅控制台可调用，调用方负责二次确认与审计）。 */
+    public static boolean setInstanceElevatedRun(String id, boolean allow, String dropUser) {
+        InstanceConfig cfg = instances.get(id);
+        if (cfg == null) return false;
+        cfg.allowElevatedRun = allow;
+        cfg.privilegedDropUser = dropUser == null ? "" : dropUser.trim();
+        saveToml();
+        return true;
+    }
+
     public static void setInstanceField(String id, String field, Object value) {
         InstanceConfig cfg = instances.get(id);
         if (cfg == null) return;
@@ -1001,7 +1135,10 @@ public class Config {
             case "outputAlone": cfg.outputAlone = (boolean) value; break;
             case "outputWithTime": cfg.outputWithTime = (boolean) value; break;
             case "outputTimeFormat": cfg.outputTimeFormat = (String) value; break;
-            case "sshPasswordHash": cfg.sshPasswordHash = value == null ? "" : (String) value; break;
+            // 敏感字段不再接受直接写入配置；请使用 setInstanceSshPassword 走隔离存储。
+            case "sshPasswordHash":
+                ProcessManager.LOGGER.warn("Refusing to write sshPasswordHash directly; use the SSH password command instead.");
+                break;
         }
         saveToml();
     }

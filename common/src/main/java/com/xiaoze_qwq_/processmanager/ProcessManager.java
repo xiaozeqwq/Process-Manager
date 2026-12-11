@@ -35,6 +35,12 @@ public class ProcessManager {
     private static ScheduledExecutorService sessionPurger;
 
     public static void init() {
+        // 启动即初始化隔离秘密存储：权限不达标会在此失败关闭（相关凭证一律视为未设置）。
+        try {
+            com.xiaoze_qwq_.processmanager.secret.SecretStore.initialize();
+        } catch (RuntimeException e) {
+            LOGGER.error("[SECURITY] Secret store initialization failed; sensitive credentials will be unavailable", e);
+        }
         NetworkRegistry.register();
         CommandRegistrationEvent.EVENT.register((dispatcher, registry, selection) -> CommandRegistry.register(dispatcher));
         LifecycleEvent.SERVER_STARTED.register(ProcessManager::onServerStarted);
@@ -51,6 +57,13 @@ public class ProcessManager {
     private static void onServerStarted(MinecraftServer server) {
         serverInstance = server;
         LOGGER.info("Process Manager started. LuckPerms not used, password-only mode.");
+        if (com.xiaoze_qwq_.processmanager.security.PrivilegeGuard.isElevated()) {
+            LOGGER.error("[SECURITY] Process Manager is running with elevated privileges ({}). "
+                    + "Managed processes will be REFUSED unless explicitly confirmed via "
+                    + "/pm <instance> privilege confirm <user> (which attempts to drop privileges). "
+                    + "If privilege drop is not feasible, the confirmation is ineffective and start stays blocked.",
+                    com.xiaoze_qwq_.processmanager.security.PrivilegeGuard.describeElevation());
+        }
         SessionManager.getInstance().load();
         SessionManager.getInstance().purgeExpired();
         if (!Config.hasPassword()) {

@@ -3,7 +3,7 @@ package com.xiaoze_qwq_.processmanager;
 import com.xiaoze_qwq_.processmanager.config.Config;
 import com.xiaoze_qwq_.processmanager.integrity.IntegrityMonitor;
 import com.xiaoze_qwq_.processmanager.monitor.StatusMonitor;
-import com.xiaoze_qwq_.processmanager.network.*;
+import com.xiaoze_qwq_.processmanager.security.PrivilegeGuard;import com.xiaoze_qwq_.processmanager.network.*;
 import com.xiaoze_qwq_.processmanager.util.CommandLineTokenizer;
 import com.xiaoze_qwq_.processmanager.util.LogEntry;
 import com.xiaoze_qwq_.processmanager.util.RingBuffer;
@@ -210,6 +210,13 @@ public class ProcessInstance {
         if (!runIntegrityGate()) {
             return false;
         }
+        // 权限门闩（Privilege gate）：高权限（root/管理员）默认拒绝启动；confirm 后尝试降权，失败仍拒绝。
+        PrivilegeGuard.Evaluation privilege = PrivilegeGuard.evaluate(
+                config.allowElevatedRun, config.privilegedDropUser);
+        if (!privilege.allowed()) {
+            PrivilegeGuard.logBlocked(instanceId, privilege.reason());
+            return false;
+        }
         processLock.writeLock().lock();
         try {
             if (running.get()) {
@@ -226,6 +233,12 @@ public class ProcessInstance {
             if (command.isEmpty()) {
                 LOGGER.error("[{}] No launch command configured. Set 'command' in the instance config.", instanceId);
                 return false;
+            }
+            // 若确认了高权限运行，则把降权前缀应用到实际启动命令上。
+            if (privilege.dropping()) {
+                command = PrivilegeGuard.applyToCommand(config.privilegedDropUser, command);
+                LOGGER.warn("[SECURITY] [{}] starting managed process under reduced privileges (user '{}')",
+                        instanceId, config.privilegedDropUser);
             }
 
             File workDir = null;

@@ -9,6 +9,7 @@ import com.xiaoze_qwq_.processmanager.*;
 import com.xiaoze_qwq_.processmanager.config.Config;
 import com.xiaoze_qwq_.processmanager.network.CookieGrantPacket;
 import com.xiaoze_qwq_.processmanager.network.OpenStatusScreenPacket;
+import com.xiaoze_qwq_.processmanager.security.PrivilegeGuard;
 import com.xiaoze_qwq_.processmanager.ssh.SshServerHost;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -122,7 +123,15 @@ public class CommandRegistry {
                         .then(Commands.literal("trust")
                                 .executes(ctx -> executeIntegrityTrustPrompt(ctx, getInstanceId(ctx)))
                                 .then(Commands.literal("confirm")
-                                        .executes(ctx -> executeIntegrityTrustConfirm(ctx, getInstanceId(ctx))))));
+                                        .executes(ctx -> executeIntegrityTrustConfirm(ctx, getInstanceId(ctx))))))
+                .then(Commands.literal("privilege")
+                        .executes(ctx -> executePrivilegeStatus(ctx, getInstanceId(ctx)))
+                        .then(Commands.literal("confirm")
+                                .then(Commands.argument("user", StringArgumentType.word())
+                                        .executes(ctx -> executePrivilegeConfirm(ctx, getInstanceId(ctx),
+                                                StringArgumentType.getString(ctx, "user")))))
+                        .then(Commands.literal("revoke")
+                                .executes(ctx -> executePrivilegeRevoke(ctx, getInstanceId(ctx)))));
 
         base.then(instanceNode);
 
@@ -766,6 +775,75 @@ public class CommandRegistry {
         }
         src.sendFailure(Component.translatable("pm.integrity.trust_failed"));
         return 0;
+    }
+
+    private static int executePrivilegeStatus(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        boolean elevated = PrivilegeGuard.isElevated();
+        var cfg = inst.getConfig();
+        final String elevation = PrivilegeGuard.describeElevation();
+        final String confirmed = cfg.allowElevatedRun ? "yes" : "no";
+        final String user = cfg.privilegedDropUser == null || cfg.privilegedDropUser.isBlank() ? "(none)" : cfg.privilegedDropUser;
+        final String dropSupported = PrivilegeGuard.dropSupported() ? "yes" : "no";
+        final boolean running = inst.isRunning();
+        src.sendSuccess(() -> Component.translatable("pm.privilege.status",
+                inst.getId(), elevation, String.valueOf(elevated), confirmed, user, dropSupported, String.valueOf(running)), false);
+        return 1;
+    }
+
+    /**
+     * 控制台确认：允许在高权限下启动（随后尝试降权到指定低权限用户）。仅控制台、需二次确认字符串“confirm”。
+     * 这里直接执行探测：若降权不可行，则拒绝写入确认（confirm 无效）。
+     */
+    private static int executePrivilegeConfirm(CommandContext<CommandSourceStack> ctx, String id, String user)
+            throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        if (!isConsole(src)) {
+            src.sendFailure(Component.translatable("pm.privilege.console_only"));
+            return 0;
+        }
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        final String iid = inst.getId();
+        if (!PrivilegeGuard.isElevated()) {
+            src.sendFailure(Component.translatable("pm.privilege.not_elevated"));
+            return 0;
+        }
+        if (!PrivilegeGuard.dropSupported()) {
+            src.sendFailure(Component.translatable("pm.privilege.drop_unsupported"));
+            return 0;
+        }
+        // 探测降权是否真的可行；失败则 confirm 无效，拒绝写入。
+        if (!PrivilegeGuard.probeDrop(user)) {
+            ProcessManager.LOGGER.warn("[SECURITY][audit] privilege confirm rejected instance={} targetUser={} (drop not feasible)",
+                    iid, user);
+            src.sendFailure(Component.translatable("pm.privilege.probe_failed", user));
+            return 0;
+        }
+        Config.setInstanceElevatedRun(iid, true, user);
+        ProcessManager.LOGGER.warn("[SECURITY][audit] elevated-run confirmed instance={} dropUser={} operator=console", iid, user);
+        src.sendSuccess(() -> Component.translatable("pm.privilege.confirmed", user), false);
+        return 1;
+    }
+
+    private static int executePrivilegeRevoke(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        if (!isConsole(src)) {
+            src.sendFailure(Component.translatable("pm.privilege.console_only"));
+            return 0;
+        }
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        final String iid = inst.getId();
+        Config.setInstanceElevatedRun(iid, false, "");
+        ProcessManager.LOGGER.info("[SECURITY][audit] elevated-run confirmation revoked instance={} operator=console", iid);
+        src.sendSuccess(() -> Component.translatable("pm.privilege.revoked"), false);
+        return 1;
     }
 
     private static int executeSshEnable(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
