@@ -1,6 +1,7 @@
 package com.xiaoze_qwq_.processmanager;
 
 import com.xiaoze_qwq_.processmanager.config.Config;
+import com.xiaoze_qwq_.processmanager.integrity.IntegrityMonitor;
 import com.xiaoze_qwq_.processmanager.monitor.StatusMonitor;
 import com.xiaoze_qwq_.processmanager.network.*;
 import com.xiaoze_qwq_.processmanager.util.CommandLineTokenizer;
@@ -15,6 +16,9 @@ import org.slf4j.Logger;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -123,7 +127,89 @@ public class ProcessInstance {
         }
     }
 
+    // ==================== 完整性监控（File Integrity Monitoring） ====================
+    /**
+     * 启动前的完整性门闩（Startup gate）。返回 false 表示必须拦截本次启动。
+     * 失败关闭：任何异常、权限错误、基线不可信或文件变更都阻止启动。
+     */
+    private boolean runIntegrityGate() {
+        Config.IntegrityConfig ic = config.integrity;
+        if (ic == null || !ic.enabled) {
+            return true; // 未启用则不干预
+        }
+        Path workDir = resolveWorkingDirectory();
+        if (workDir == null) {
+            LOGGER.error("[SECURITY] [{}] integrity check blocked: working directory unavailable", instanceId);
+            return false;
+        }
+        IntegrityMonitor monitor = new IntegrityMonitor(instanceId, workDir, integrityKey());
+        IntegrityMonitor.Settings settings = new IntegrityMonitor.Settings(
+                true, ic.mode, ic.patterns == null ? List.of() : ic.patterns);
+        IntegrityMonitor.Result result = monitor.verifyOrInitialize(settings);
+        if (result.allowed()) {
+            return true;
+        }
+        logIntegrityFailure(result);
+        return false;
+    }
+
+    /**
+     * 手动刷新基线（供 console 指令调用）。不改变运行状态，仅重建信任。
+     */
+    public boolean refreshIntegrityBaseline() {
+        Config.IntegrityConfig ic = config.integrity;
+        Path workDir = resolveWorkingDirectory();
+        if (workDir == null) {
+            LOGGER.error("[integrity] [{}] baseline refresh failed: working directory unavailable", instanceId);
+            return false;
+        }
+        IntegrityMonitor monitor = new IntegrityMonitor(instanceId, workDir, integrityKey());
+        IntegrityMonitor.Settings settings = new IntegrityMonitor.Settings(
+                true, ic == null ? "exclude" : ic.mode,
+                ic == null || ic.patterns == null ? List.of() : ic.patterns);
+        return monitor.refreshBaseline(settings);
+    }
+
+    private void logIntegrityFailure(IntegrityMonitor.Result result) {
+        StringBuilder sb = new StringBuilder();
+        for (IntegrityMonitor.Change c : result.changes()) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(c);
+        }
+        LOGGER.error("[SECURITY] 实例 {} 完整性校验失败！原因={} 变更列表：{}",
+                instanceId, result.reason(), sb.length() == 0 ? "(无)" : sb.toString());
+    }
+
+    private Path resolveWorkingDirectory() {
+        if (config.workingDirectory == null || config.workingDirectory.isEmpty()) {
+            return null;
+        }
+        try {
+            return Paths.get(config.workingDirectory).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 派生完整性监控专用的 HMAC 密钥：基于全局机密做域分离，密钥不落在工作目录内。 */
+    private static byte[] integrityKey() {
+        try {
+            byte[] base = Config.getSecretKey();
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update("pm-integrity-hmac-v1".getBytes(StandardCharsets.UTF_8));
+            md.update(base);
+            return md.digest();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to derive integrity key", e);
+        }
+    }
+
     private boolean startInternal() {
+        // 启动门闩（Startup gate）：完整性校验必须在拉起进程之前完成，且失败即拦截。
+        // 该调用在获取 processLock 之前执行，避免持有写锁期间进行耗时扫描。
+        if (!runIntegrityGate()) {
+            return false;
+        }
         processLock.writeLock().lock();
         try {
             if (running.get()) {

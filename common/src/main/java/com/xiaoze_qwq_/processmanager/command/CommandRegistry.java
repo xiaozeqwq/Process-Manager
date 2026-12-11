@@ -116,7 +116,13 @@ public class CommandRegistry {
                                 .then(Commands.literal("set")
                                         .executes(ctx -> executeSshSetDefault(ctx, getInstanceId(ctx))))
                                 .then(Commands.literal("clear")
-                                        .executes(ctx -> executeSshClearDefault(ctx)))));
+                                        .executes(ctx -> executeSshClearDefault(ctx)))))
+                .then(Commands.literal("integrity")
+                        .executes(ctx -> executeIntegrityStatus(ctx, getInstanceId(ctx)))
+                        .then(Commands.literal("trust")
+                                .executes(ctx -> executeIntegrityTrustPrompt(ctx, getInstanceId(ctx)))
+                                .then(Commands.literal("confirm")
+                                        .executes(ctx -> executeIntegrityTrustConfirm(ctx, getInstanceId(ctx))))));
 
         base.then(instanceNode);
 
@@ -701,6 +707,65 @@ public class CommandRegistry {
         ProcessManager.applySshConfigurationChange();
         src.sendSuccess(() -> Component.translatable("pm.ssh.default.cleared"), false);
         return 1;
+    }
+
+    private static int executeIntegrityStatus(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        Config.InstanceConfig cfg = inst.getConfig();
+        Config.IntegrityConfig ic = cfg.integrity;
+        final String state = ic != null && ic.enabled ? "enabled" : "disabled";
+        final String mode = ic == null ? "exclude" : Config.normalizeIntegrityMode(ic.mode);
+        final int patterns = ic == null || ic.patterns == null ? 0 : ic.patterns.size();
+        src.sendSuccess(() -> Component.translatable("pm.integrity.status", inst.getId(), state, mode, patterns), false);
+        return 1;
+    }
+
+    /**
+     * 第一步：仅控制台可用，输出二次确认提示，不立即改动基线，避免误操作刷新信任。
+     */
+    private static int executeIntegrityTrustPrompt(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        if (!isConsole(src)) {
+            src.sendFailure(Component.translatable("pm.integrity.console_only"));
+            return 0;
+        }
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        final String iid = inst.getId();
+        src.sendSuccess(() -> Component.translatable("pm.integrity.trust_prompt", iid), false);
+        return 1;
+    }
+
+    /**
+     * 第二步：二次确认后强制重建基线，并写入审计日志（记录操作者=控制台、实例、动作）。
+     */
+    private static int executeIntegrityTrustConfirm(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        var src = ctx.getSource();
+        if (!requireAuthorized(src)) return errorNoPermission(ctx);
+        if (!isConsole(src)) {
+            src.sendFailure(Component.translatable("pm.integrity.console_only"));
+            return 0;
+        }
+        ProcessInstance inst = resolveInstance(ctx, id);
+        if (inst == null) return 0;
+        final String iid = inst.getId();
+        if (inst.isRunning()) {
+            src.sendFailure(Component.translatable("pm.integrity.stop_before_trust", iid));
+            return 0;
+        }
+        boolean ok = inst.refreshIntegrityBaseline();
+        ProcessManager.LOGGER.info("[SECURITY][audit] integrity baseline trusted instance={} operator=console result={}",
+                iid, ok ? "success" : "failure");
+        if (ok) {
+            src.sendSuccess(() -> Component.translatable("pm.integrity.trust_success"), false);
+            return 1;
+        }
+        src.sendFailure(Component.translatable("pm.integrity.trust_failed"));
+        return 0;
     }
 
     private static int executeSshEnable(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {

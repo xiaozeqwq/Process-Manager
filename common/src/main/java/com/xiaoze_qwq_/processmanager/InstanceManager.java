@@ -19,12 +19,9 @@ public class InstanceManager {
             ProcessInstance instance = new ProcessInstance(cfg.id, cfg);
             instances.put(cfg.id, instance);
             if (cfg.autoStart) {
-                long delay = cfg.startupDelaySeconds;
-                if (delay > 0) {
-                    instance.getScheduler().schedule(instance::start, delay, TimeUnit.SECONDS);
-                } else {
-                    instance.start();
-                }
+                // 始终在实例调度线程异步启动：完整性门闩涉及磁盘扫描，绝不能阻塞主线程。
+                long delay = Math.max(0, cfg.startupDelaySeconds);
+                instance.getScheduler().schedule(instance::start, delay, TimeUnit.SECONDS);
             }
         });
     }
@@ -59,12 +56,9 @@ public class InstanceManager {
                 ProcessInstance newInstance = new ProcessInstance(cfg.id, cfg);
                 instances.put(cfg.id, newInstance);
                 if (cfg.autoStart) {
-                    long delay = cfg.startupDelaySeconds;
-                    if (delay > 0) {
-                        newInstance.getScheduler().schedule(newInstance::start, delay, TimeUnit.SECONDS);
-                    } else {
-                        newInstance.start();
-                    }
+                    // 始终在实例调度线程异步启动，避免完整性门闩阻塞主线程。
+                    long delay = Math.max(0, cfg.startupDelaySeconds);
+                    newInstance.getScheduler().schedule(newInstance::start, delay, TimeUnit.SECONDS);
                 }
             }
         }
