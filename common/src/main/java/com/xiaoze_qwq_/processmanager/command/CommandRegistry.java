@@ -118,6 +118,8 @@ public class CommandRegistry {
                                 .then(Commands.literal("clear")
                                         .executes(ctx -> executeSshClearDefault(ctx)))));
 
+        base.then(instanceNode);
+
         var menuNode = Commands.literal("menu")
                 .executes(CommandRegistry::executeMenuStatus)
                 .then(Commands.literal("status").executes(CommandRegistry::executeMenuStatus))
