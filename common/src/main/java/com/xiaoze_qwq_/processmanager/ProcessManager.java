@@ -57,6 +57,13 @@ public class ProcessManager {
     private static void onServerStarted(MinecraftServer server) {
         serverInstance = server;
         LOGGER.info("Process Manager started. LuckPerms not used, password-only mode.");
+        if (com.xiaoze_qwq_.processmanager.security.PrivilegeGuard.isElevated()) {
+            LOGGER.error("[SECURITY] Process Manager is running with elevated privileges ({}). "
+                    + "Managed processes will be REFUSED unless explicitly confirmed via "
+                    + "/pm <instance> privilege confirm <user> (which attempts to drop privileges). "
+                    + "If privilege drop is not feasible, the confirmation is ineffective and start stays blocked.",
+                    com.xiaoze_qwq_.processmanager.security.PrivilegeGuard.describeElevation());
+        }
         SessionManager.getInstance().load();
         SessionManager.getInstance().purgeExpired();
         if (!Config.hasPassword()) {

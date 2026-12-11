@@ -693,6 +693,16 @@ public class Config {
         /** 该实例 SSH 密码在秘密存储中的随机文件名引用；配置持久化此字段而非哈希本身。 */
         public String sshPasswordHashFile = "";
 
+        /**
+         * 权限防护确认：是否允许在高权限服务器（root/管理员）下启动本实例的受管进程。
+         * 默认 false（高权限时拒绝启动）。仅能由控制台指令修改。
+         */
+        public boolean allowElevatedRun = false;
+        /**
+         * 确认高权限运行时尝试降权到的低权限用户。为空或不可用时 confirm 无效、仍拒绝启动。
+         */
+        public String privilegedDropUser = "";
+
         /** 文件完整性监控（File Integrity Monitoring）配置。 */
         public IntegrityConfig integrity = new IntegrityConfig();
     }
@@ -886,6 +896,8 @@ public class Config {
             cfg.sshAuthMode = authMode.trim().toLowerCase(Locale.ROOT);
         }
         cfg.sshPasswordHashFile = blankToEmpty(table.getString("sshPasswordHashFile"));
+        cfg.allowElevatedRun = table.getBoolean("allowElevatedRun", false);
+        cfg.privilegedDropUser = blankToEmpty(table.getString("privilegedDropUser"));
         // 从隔离秘密存储解析 SSH 密码哈希（失败关闭：读不到即视为未设置）。
         cfg.sshPasswordHash = resolveSecret(cfg.sshPasswordHashFile);
         // 兼容旧版内联字段：检测到即告警并要求迁移（不直接使用，避免哈希留在配置里）。
@@ -1075,6 +1087,8 @@ public class Config {
         m.put("sshAuthMode", normalizeSshAuthMode(cfg.sshAuthMode));
         // 仅保存随机文件名引用，绝不写入 SSH 密码哈希。
         m.put("sshPasswordHashFile", cfg.sshPasswordHashFile == null ? "" : cfg.sshPasswordHashFile);
+        m.put("allowElevatedRun", cfg.allowElevatedRun);
+        m.put("privilegedDropUser", cfg.privilegedDropUser == null ? "" : cfg.privilegedDropUser);
         m.put("integrity", integrityToMap(cfg.integrity));
         return m;
     }
@@ -1093,6 +1107,16 @@ public class Config {
     public static InstanceConfig getInstanceConfig(String id) { return instances.get(id); }
     public static String[] getInstanceIds() { return instances.keySet().toArray(new String[0]); }
     public static boolean instanceExists(String id) { return instances.containsKey(id); }
+
+    /** 持久化权限防护确认（仅控制台可调用，调用方负责二次确认与审计）。 */
+    public static boolean setInstanceElevatedRun(String id, boolean allow, String dropUser) {
+        InstanceConfig cfg = instances.get(id);
+        if (cfg == null) return false;
+        cfg.allowElevatedRun = allow;
+        cfg.privilegedDropUser = dropUser == null ? "" : dropUser.trim();
+        saveToml();
+        return true;
+    }
 
     public static void setInstanceField(String id, String field, Object value) {
         InstanceConfig cfg = instances.get(id);
