@@ -81,6 +81,10 @@ public final class SecretStore {
             healthy = false;
             initialized = true; // 标记为已尝试，避免反复初始化刷日志
             throw e;
+        } catch (Exception e) {
+            healthy = false;
+            initialized = true;
+            throw new SecretStoreException("failed to initialize secret store", e);
         }
     }
 
