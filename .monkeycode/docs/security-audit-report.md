@@ -161,3 +161,19 @@
 已知残余风险（威胁模型边界）：与进程同权限且可改写工作目录与配置的攻击者，仍可在“信任刷新”窗口或通过修改配置后走 trust 流程绕过；FIM 需配合 OS 权限、只读挂载与外部审计使用。代码中不含任何具体业务文件名/后缀，保护范围完全由配置模式决定。
 
 验证：GitHub Actions（Compile/Test/Fabric/NeoForge）全部通过。
+
+## 9. 密码内存卫生 / TOCTOU / 后量子与双产物（v1.0.20）
+
+| 威胁 | 缓解措施 | 代码位置 |
+|------|---------|---------|
+| 密码明文长期驻留内存（String 不可变） | 主密码、实例 SSH 密码、菜单密码的哈希/校验改用 `char[]`，使用后 `SecureChars.wipe` 清零；接口 `PasswordCipher.hash/verify` 均接收 `char[]` | `crypto/SecureChars.java`、`crypto/PasswordCipher*.java` |
+| `SecretStore` check-then-use（TOCTOU） | 读取优先走 `SecureDirectoryStream`：同一次目录句柄内校验 600 权限并以 `NOFOLLOW_LINKS` 打开通道读取；不支持该 API 时回退普通校验读取 | `secret/SecretStore.java#readViaSecureDirectory` |
+| 原始配置损坏导致静默丢弃 | 加载失败先把 `pm_config.toml` 备份为 `.bak`（重名追加时间戳），再写默认配置覆盖 | `config/Config.java#backupBrokenConfig` |
+| 弱/缺失算法 | Full 产物启用 Argon2id（默认）与后量子 ML-KEM-1024/ML-DSA-65；Lite 静默回退 bcrypt/pbkdf2 | `crypto/Argon2PasswordCipher.java`、`crypto/pq/*` |
+
+已知残余风险：
+- 命令解析器（Brigadier）与 TOML 解析产生的密码 `String` 属于第三方 API 边界，无法擦除，属已知残留风险；内部流转路径已全部改为 `char[]`。
+- 在不支持 `SecureDirectoryStream` 的平台（如部分 Windows 文件系统），`SecretStore` 只能“先 stat 再 open”，理论存在极短竞态窗口，属 Java 跨平台通病（缺少 openat 语义）。
+- 后量子与 Argon2 依赖 BouncyCastle，仅在 Full 产物可用；Lite 产物完全静默回退，不提示。
+
+验证：本地 JDK 21 编译/测试通过；Full/Lite 双产物分别构建成功；Full 产物经反射在重定位包名下 Argon2/ML-KEM/ML-DSA 往返自检通过，Lite 产物静默返回不可用。

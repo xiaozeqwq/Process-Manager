@@ -141,11 +141,11 @@ public class Config {
     }
 
     // ==================== 密码管理（算法模块化，自动识别旧格式） ====================
-    private static String hashPassword(String plain) {
+    private static String hashPassword(char[] plain) {
         return PasswordCipherRegistry.hash(plain);
     }
 
-    private static boolean verifyStoredPassword(String plain, String stored) {
+    private static boolean verifyStoredPassword(char[] plain, String stored) {
         return PasswordCipherRegistry.verify(plain, stored);
     }
 
@@ -169,7 +169,7 @@ public class Config {
         return passwordHash != null && !passwordHash.isEmpty();
     }
 
-    public static boolean verifyPassword(String plain) {
+    public static boolean verifyPassword(char[] plain) {
         if (!hasPassword() || plain == null) return false;
         // 主密码验证必须对应一个玩家 UUID，此处由调用方在传入前已校验锁定；
         // 这里只做哈希比对，锁定/失败记录在 verifyPasswordWithLock 中统一处理。
@@ -181,10 +181,10 @@ public class Config {
      * 验证失败则记录失败并可能触发锁定，验证成功则清除失败记录。
      *
      * @param uuid 玩家 UUID，用于失败计数与锁定
-     * @param plain 待验证的明文密码
+     * @param plain 待验证的明文密码（字符数组，调用方负责使用后清零）
      * @return 密码是否正确
      */
-    public static boolean verifyPasswordWithLock(UUID uuid, String plain) {
+    public static boolean verifyPasswordWithLock(UUID uuid, char[] plain) {
         if (!hasPassword() || plain == null || uuid == null) return false;
         long remaining = getVerifyLockRemaining(uuid);
         if (remaining > 0) {
@@ -199,11 +199,11 @@ public class Config {
         return ok;
     }
 
-    public static CompletableFuture<Boolean> verifyPasswordAsync(String plain) {
+    public static CompletableFuture<Boolean> verifyPasswordAsync(char[] plain) {
         return CompletableFuture.supplyAsync(() -> verifyPassword(plain), HASH_EXECUTOR);
     }
 
-    public static void setPassword(String pw) {
+    public static void setPassword(char[] pw) {
         if (pw == null) return;
         String stored = hashPassword(pw);
         try {
@@ -269,10 +269,10 @@ public class Config {
     }
 
     /** 设置某实例的 SSH 密码（用当前默认算法模块哈希后写入隔离秘密存储，配置仅保存随机文件名引用）。 */
-    public static boolean setInstanceSshPassword(String id, String plain) {
+    public static boolean setInstanceSshPassword(String id, char[] plain) {
         InstanceConfig cfg = instances.get(id);
-        if (cfg == null || plain == null || plain.isEmpty()) return false;
-        if (plain.length() < 12 || plain.length() > 64 || plain.trim().isEmpty()) return false;
+        if (cfg == null || plain == null || plain.length == 0) return false;
+        if (!isValidSshPassword(plain)) return false;
         String stored = hashPassword(plain);
         try {
             SecretStore.initialize();
@@ -311,7 +311,7 @@ public class Config {
     }
 
     /** 校验某实例的 SSH 密码（按存储格式自动识别算法模块）。 */
-    public static boolean verifyInstanceSshPassword(String id, String plain) {
+    public static boolean verifyInstanceSshPassword(String id, char[] plain) {
         InstanceConfig cfg = instances.get(id);
         if (cfg == null) return false;
         return verifyStoredPassword(plain, cfg.sshPasswordHash);
@@ -333,6 +333,16 @@ public class Config {
 
     private static boolean isValidSshAuthMode(String mode) {
         return SSH_AUTH_PASSWORD.equals(mode) || SSH_AUTH_PUBLICKEY.equals(mode);
+    }
+
+    /** SSH / 菜单密码规则：长度 12–64，且不含首尾空白或内部空白（按字符数组判定，避免生成 String）。 */
+    private static boolean isValidSshPassword(char[] plain) {
+        if (plain == null || plain.length < 12 || plain.length > 64) return false;
+        if (Character.isWhitespace(plain[0]) || Character.isWhitespace(plain[plain.length - 1])) return false;
+        for (char c : plain) {
+            if (Character.isWhitespace(c)) return false;
+        }
+        return true;
     }
 
     /** 该实例是否已具备当前认证方式所需凭据。 */
@@ -387,9 +397,9 @@ public class Config {
     }
 
     /** 设置菜单密码；仅能在游戏外（服务器控制台命令）调用，TUI 菜单内禁止修改任何密码。 */
-    public static boolean setMenuPassword(String plain) {
-        if (plain == null || plain.isEmpty()) return false;
-        if (plain.length() < 12 || plain.length() > 64 || plain.trim().isEmpty()) return false;
+    public static boolean setMenuPassword(char[] plain) {
+        if (plain == null || plain.length == 0) return false;
+        if (!isValidSshPassword(plain)) return false;
         String stored = hashPassword(plain);
         try {
             SecretStore.initialize();
@@ -423,7 +433,7 @@ public class Config {
     }
 
     /** 校验菜单密码。 */
-    public static boolean verifyMenuPassword(String plain) {
+    public static boolean verifyMenuPassword(char[] plain) {
         return hasMenuPassword() && verifyStoredPassword(plain, menuPasswordHash);
     }
 
@@ -451,7 +461,10 @@ public class Config {
     private static void applyHashAlgorithm(String configured) {
         hashAlgorithm = configured == null || configured.isBlank() ? "bcrypt" : configured.trim();
         if (!PasswordCipherRegistry.setDefault(hashAlgorithm)) {
-            ProcessManager.LOGGER.warn("Unknown hash algorithm '{}'; falling back to bcrypt.", hashAlgorithm);
+            boolean unavailableOptional = PasswordCipherRegistry.isOptionalAlgorithm(hashAlgorithm);
+            if (!unavailableOptional) {
+                ProcessManager.LOGGER.warn("Unknown hash algorithm '{}'; falling back to bcrypt.", hashAlgorithm);
+            }
             hashAlgorithm = "bcrypt";
             PasswordCipherRegistry.setDefault("bcrypt");
         }
@@ -846,12 +859,38 @@ public class Config {
             loadPasswordHash();
         } catch (Exception e) {
             ProcessManager.LOGGER.error("Failed to load pm_config.toml, using defaults", e);
+            // 读取/解析失败：先把疑似损坏的原配置备份为 .bak，再用默认配置覆盖，避免下次启动重复报错。
+            backupBrokenConfig();
             defaultConfig = new InstanceConfig();
             instances.clear();
             InstanceConfig defInst = new InstanceConfig();
             defInst.id = "1";
             defInst.name = "instance-1";
             instances.put("1", defInst);
+            try {
+                saveToml();
+            } catch (Exception saveError) {
+                ProcessManager.LOGGER.error("Failed to overwrite broken pm_config.toml with defaults", saveError);
+            }
+        }
+    }
+
+    /**
+     * 将当前损坏/无法解析的配置文件复制为 {@code pm_config.toml.bak}（若已存在则追加时间戳避免覆盖）。
+     * 备份失败不阻断启动，仅记录错误。
+     */
+    private static void backupBrokenConfig() {
+        if (!Files.isRegularFile(CONFIG_PATH)) return;
+        try {
+            Path backup = CONFIG_PATH.resolveSibling(CONFIG_PATH.getFileName().toString() + ".bak");
+            if (Files.exists(backup)) {
+                backup = CONFIG_PATH.resolveSibling(
+                        CONFIG_PATH.getFileName().toString() + ".bak." + System.currentTimeMillis());
+            }
+            Files.copy(CONFIG_PATH, backup, StandardCopyOption.COPY_ATTRIBUTES);
+            ProcessManager.LOGGER.warn("Backed up unreadable pm_config.toml to {}", backup.getFileName());
+        } catch (Exception backupError) {
+            ProcessManager.LOGGER.error("Failed to back up broken pm_config.toml", backupError);
         }
     }
 

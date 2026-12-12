@@ -3,20 +3,28 @@ package com.xiaoze_qwq_.processmanager.secret;
 import com.xiaoze_qwq_.processmanager.ProcessManager;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SecureDirectoryStream;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -36,6 +44,11 @@ import java.util.Set;
  *       且使用 {@code NOFOLLOW_LINKS}，拒绝任何 {@code ../}、绝对路径或符号链接逃逸。</li>
  *   <li>部署提示：目录内自动生成中英双语 {@code README.md}，警告勿分享/备份/上传。</li>
  * </ul>
+ *
+ * <p><b>已知残留风险（TOCTOU）：</b>在支持 {@link SecureDirectoryStream} 的文件系统上，读取时
+ * 会在同一次目录句柄内完成“校验权限 + 以 NOFOLLOW 打开”，显著缩小检查与使用之间的竞争窗口；
+ * 但在不支持该 API 的平台（如部分 Windows 文件系统）上只能“先 stat 再 open”，理论上存在
+ * 极短窗口被并发替换文件的可能。Java NIO 缺少跨平台的 openat 语义，此为跨平台通病。</p>
  */
 public final class SecretStore {
 
@@ -132,12 +145,75 @@ public final class SecretStore {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new SecretStoreException("secret file missing");
         }
+        // 优先使用 SecureDirectoryStream 在同一次目录句柄内完成“校验权限 + 打开读取”，
+        // 缩小 check-then-use 的 TOCTOU 窗口；不支持时退回普通校验读取（见类注释的残留风险）。
+        String secure = readViaSecureDirectory(name);
+        if (secure != null) {
+            return secure;
+        }
         enforceFilePermissions(file);
         try {
             return Files.readString(file, StandardCharsets.UTF_8).trim();
         } catch (IOException e) {
             throw new SecretStoreException("failed to read secret", e);
         }
+    }
+
+    /**
+     * 通过 {@link SecureDirectoryStream} 相对目录句柄读取，在打开前于同一句柄上校验权限，
+     * 避免“先 stat 再 open”之间文件被替换。返回 null 表示当前文件系统不支持（调用方回退）。
+     */
+    private static String readViaSecureDirectory(String name) {
+        if (!supportsSecureDirectory()) {
+            return null;
+        }
+        try (DirectoryStream<Path> dirStream = Files.newDirectoryStream(SECRETS_DIR)) {
+            if (!(dirStream instanceof SecureDirectoryStream<Path> secureDir)) {
+                return null;
+            }
+            Path relative = SECRETS_DIR.getFileSystem().getPath(name);
+            // 在同一目录句柄上按相对名获取 POSIX 权限视图并校验 600（NOFOLLOW_LINKS 防符号链接）。
+            if (supportsPosix(SECRETS_DIR)) {
+                PosixFileAttributeView view =
+                        secureDir.getFileAttributeView(relative, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+                if (view == null || !view.readAttributes().permissions().equals(ownerOnlyFilePerms())) {
+                    throw new SecretStoreException("secret file permissions are not 600: " + name);
+                }
+            }
+            Set<OpenOption> options = new HashSet<>();
+            options.add(StandardOpenOption.READ);
+            options.add(LinkOption.NOFOLLOW_LINKS);
+            try (SeekableByteChannel channel = secureDir.newByteChannel(relative, options)) {
+                ByteBuffer buffer = ByteBuffer.allocate(4096);
+                StringBuilder sb = new StringBuilder();
+                while (channel.read(buffer) != -1) {
+                    buffer.flip();
+                    sb.append(StandardCharsets.UTF_8.decode(buffer));
+                    buffer.clear();
+                }
+                return sb.toString().trim();
+            }
+        } catch (SecretStoreException e) {
+            throw e;
+        } catch (IOException | UnsupportedOperationException e) {
+            return null;
+        }
+    }
+
+    private static volatile Boolean secureDirectorySupported;
+
+    /** 探测文件系统是否支持 SecureDirectoryStream（仅探测一次）。 */
+    private static boolean supportsSecureDirectory() {
+        Boolean cached = secureDirectorySupported;
+        if (cached != null) return cached;
+        boolean supported;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(SECRETS_DIR)) {
+            supported = ds instanceof SecureDirectoryStream;
+        } catch (Exception e) {
+            supported = false;
+        }
+        secureDirectorySupported = supported;
+        return supported;
     }
 
     /** 凭证是否存在（仅判断存在性，不读取内容）。 */
