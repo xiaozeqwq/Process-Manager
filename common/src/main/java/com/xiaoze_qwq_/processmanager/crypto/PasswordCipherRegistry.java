@@ -24,6 +24,11 @@ public final class PasswordCipherRegistry {
     static {
         register(new BcryptPasswordCipher());
         register(new Pbkdf2PasswordCipher());
+        // Argon2id 依赖 BouncyCastle；Lite 产物缺失该库时静默跳过（不打印提示）。
+        if (Argon2PasswordCipher.isAvailable()) {
+            register(new Argon2PasswordCipher());
+            defaultId = Argon2PasswordCipher.ID;
+        }
     }
 
     private PasswordCipherRegistry() {
@@ -56,6 +61,14 @@ public final class PasswordCipherRegistry {
         return get(id) != null;
     }
 
+    /**
+     * 该算法是否属于“依赖可选库（BouncyCastle）的算法”。Lite 产物缺失对应库时，
+     * 这些算法本就不会注册，回退到 bcrypt 属于预期行为，不应打印“未知算法”告警。
+     */
+    public static boolean isOptionalAlgorithm(String id) {
+        return id != null && Argon2PasswordCipher.ID.equalsIgnoreCase(id.trim());
+    }
+
     /** 当前生成新哈希使用的默认算法。 */
     public static PasswordCipher getDefault() {
         PasswordCipher cipher = get(defaultId);
@@ -76,12 +89,12 @@ public final class PasswordCipherRegistry {
     }
 
     /** 用默认算法生成哈希。 */
-    public static String hash(String plain) {
+    public static String hash(char[] plain) {
         return getDefault().hash(plain);
     }
 
     /** 按存储格式自动识别算法并校验；无法识别的格式返回 false。 */
-    public static boolean verify(String plain, String stored) {
+    public static boolean verify(char[] plain, String stored) {
         PasswordCipher cipher = detect(stored);
         return cipher != null && cipher.verify(plain, stored);
     }

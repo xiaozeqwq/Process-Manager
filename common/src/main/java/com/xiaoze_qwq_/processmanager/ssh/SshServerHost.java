@@ -5,6 +5,7 @@ import com.xiaoze_qwq_.processmanager.ProcessInstance;
 import com.xiaoze_qwq_.processmanager.ProcessManager;
 import com.xiaoze_qwq_.processmanager.config.Config;
 import com.xiaoze_qwq_.processmanager.crypto.PasswordCipherRegistry;
+import com.xiaoze_qwq_.processmanager.crypto.SecureChars;
 import dev.architectury.platform.Platform;
 import org.apache.sshd.core.CoreModuleProperties;
 import org.apache.sshd.server.SshServer;
@@ -185,8 +186,23 @@ public final class SshServerHost {
     private static void ensureBouncyCastleRegistered() {
         try {
             if (java.security.Security.getProvider("BC") != null) return;
-            Class<?> bcClass = Class.forName("com.xiaoze_qwq_.processmanager.shadow.bouncycastle.jce.provider.BouncyCastleProvider");
-            java.security.Provider provider = (java.security.Provider) bcClass.getDeclaredConstructor().newInstance();
+            java.security.Provider provider = null;
+            // Full 产物会把 BC 重定位到 shadow 包；开发/测试环境用原始包名。两者都要尝试。
+            for (String name : new String[]{
+                    "com.xiaoze_qwq_.processmanager.shadow.bouncycastle.jce.provider.BouncyCastleProvider",
+                    "org.bouncycastle.jce.provider.BouncyCastleProvider"}) {
+                try {
+                    Class<?> bcClass = Class.forName(name);
+                    provider = (java.security.Provider) bcClass.getDeclaredConstructor().newInstance();
+                    break;
+                } catch (ClassNotFoundException ignored) {
+                    // 尝试下一个包名
+                }
+            }
+            if (provider == null) {
+                // Lite 产物不含 BouncyCastle：静默跳过，不打印提示。
+                return;
+            }
             java.security.Security.addProvider(provider);
             LOGGER.info("Registered Bouncy Castle provider for post-quantum KEX support");
         } catch (Throwable t) {
@@ -227,12 +243,16 @@ public final class SshServerHost {
         }
 
         Config.InstanceConfig cfg = Config.findSshInstanceWithFallback(username);
-        String candidate = password == null ? "" : password;
+        char[] candidate = password == null ? new char[0] : password.toCharArray();
         boolean passwordMode = cfg != null
                 && cfg.sshEnabled
                 && Config.SSH_AUTH_PASSWORD.equals(Config.normalizeSshAuthMode(cfg.sshAuthMode));
         if (!passwordMode || cfg.sshPasswordHash == null || cfg.sshPasswordHash.isEmpty()) {
-            PasswordCipherRegistry.verify(candidate, dummyHash());
+            try {
+                PasswordCipherRegistry.verify(candidate, dummyHash());
+            } finally {
+                SecureChars.wipe(candidate);
+            }
             if (cfg == null) SshGuard.recordFailure(ip);
             SshAudit.authFail(ip, cfg == null ? null : cfg.id,
                     cfg == null ? "unknown_instance" : "auth_mode_mismatch");
@@ -240,6 +260,7 @@ public final class SshServerHost {
         }
 
         if (!SshGuard.acquireBcrypt()) {
+            SecureChars.wipe(candidate);
             SshAudit.authFail(ip, cfg.id, "auth_busy");
             return false;
         }
@@ -247,6 +268,7 @@ public final class SshServerHost {
         try {
             ok = Config.verifyInstanceSshPassword(cfg.id, candidate);
         } finally {
+            SecureChars.wipe(candidate);
             SshGuard.releaseBcrypt();
         }
         if (!ok) {
@@ -270,14 +292,19 @@ public final class SshServerHost {
      */
     private boolean authenticateMenuPassword(String password, ServerSession session) {
         String ip = peerIp(session);
-        String candidate = password == null ? "" : password;
+        char[] candidate = password == null ? new char[0] : password.toCharArray();
         if (!Config.hasMenuPassword()) {
-            PasswordCipherRegistry.verify(candidate, dummyHash());
+            try {
+                PasswordCipherRegistry.verify(candidate, dummyHash());
+            } finally {
+                SecureChars.wipe(candidate);
+            }
             SshGuard.recordFailure(ip);
             SshAudit.authFail(ip, MENU_SESSION_ID, "menu_disabled");
             return false;
         }
         if (!SshGuard.acquireBcrypt()) {
+            SecureChars.wipe(candidate);
             SshAudit.authFail(ip, MENU_SESSION_ID, "auth_busy");
             return false;
         }
@@ -285,6 +312,7 @@ public final class SshServerHost {
         try {
             ok = Config.verifyMenuPassword(candidate);
         } finally {
+            SecureChars.wipe(candidate);
             SshGuard.releaseBcrypt();
         }
         if (!ok) {
@@ -488,7 +516,7 @@ public final class SshServerHost {
         if (value != null) return value;
         synchronized (DUMMY_LOCK) {
             if (dummyHash == null) {
-                dummyHash = PasswordCipherRegistry.hash("pm-dummy-" + UUID.randomUUID());
+                dummyHash = PasswordCipherRegistry.hash(("pm-dummy-" + UUID.randomUUID()).toCharArray());
             }
             return dummyHash;
         }
