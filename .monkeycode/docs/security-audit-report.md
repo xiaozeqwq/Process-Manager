@@ -177,3 +177,19 @@
 - 后量子与 Argon2 依赖 BouncyCastle，仅在 Full 产物可用；Lite 产物完全静默回退，不提示。
 
 验证：本地 JDK 21 编译/测试通过；Full/Lite 双产物分别构建成功；Full 产物经反射在重定位包名下 Argon2/ML-KEM/ML-DSA 往返自检通过，Lite 产物静默返回不可用。
+
+## 10. 审计修复（v1.0.21，dfyx_code_security_review）
+
+| 编号 | 级别 | 问题 | 修复 | 代码位置 |
+|------|------|------|------|---------|
+| H1 | High | 密钥不可用时返回空密钥，HMAC/完整性可用公开空密钥伪造（fail-open） | `getSecretKey()` 为空即抛错；令牌签发/校验、完整性门闩、基线刷新全部失败关闭 | `config/Config.java#getSecretKey`、`SessionManager`、`ProcessInstance#integrityKey` |
+| H2 | High | `privilegedDropUser` 参与命令拼接可致注入 | 强制用户名白名单 `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$` 且非 root，统一在评估/探测/确认处校验 | `security/PrivilegeGuard.java#isValidUser` |
+| M1 | Medium | `pm_auth.toml` 未设 600，可被本机其他用户读取 | 写入与 move 后强制 POSIX 600 | `SessionManager#restrictPermissions600` |
+| M3 | Medium | `/pm <instance>` 帮助与补全可枚举实例 | 帮助与 suggests 增加 `requireAuthorized` | `CommandRegistry` |
+| M2 | Medium | 依赖供应链（sshd 3.0.0-M7 里程碑版等） | 新增 Dependabot 依赖安全告警，不擅自升级 sshd | `.github/dependabot.yml` |
+| L1 | Low | `.bak` 备份权限 | 备份文件设 600 | `Config#backupBrokenConfig` |
+| L2 | Low | 每次评估都 spawn `which` | 命令可用性缓存 | `PrivilegeGuard#hasCommand` |
+| L3 | Low | 完整性扫描用无界 cached 线程池 | 有界线程池（饱和即失败关闭） | `IntegrityMonitor#SCAN_EXECUTOR` |
+| L4 | Low | 每令牌 new SecureRandom | 复用单例 RNG | `SessionManager` |
+
+验证：本地 JDK 21 编译、全部单测（含新增 PrivilegeGuardTest）、Fabric/NeoForge 双产物构建通过；Full/Lite 的 BC 拆分保持不变。

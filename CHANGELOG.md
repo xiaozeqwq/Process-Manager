@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.21
+
+**安全修复（来自 dfyx_code_security_review 审计）**
+- H1 失败关闭：隔离密钥不可用时 `Config.getSecretKey()` 抛错而不再返回空密钥；`SessionManager` 拒绝签发/校验 Cookie 令牌，完整性门闩拒绝启动/刷新基线，杜绝“空密钥 HMAC 可伪造”。
+- H2 注入防护：`PrivilegeGuard` 对 `privilegedDropUser` 强制用户名白名单（字母数字与 `. _ -`，≤32，禁止 root），`probeDrop`/`buildDropPrefix`/confirm 全部校验。
+- M1 `pm_auth.toml` 写入/移动后强制 POSIX 600，限制已授权玩家信息的本地读取。
+- M3 `/pm <instance>` 帮助与自动补全补上授权校验，避免未授权玩家枚举实例。
+- M2 新增 `.github/dependabot.yml`（Gradle + Actions 依赖安全告警；不改 sshd 版本）。
+- L1 `pm_config.toml.bak` 备份设 600；L2 `which` 探测结果缓存，减少子进程开销；L3 完整性扫描改用有界线程池（饱和即失败关闭）；L4 复用单例 `SecureRandom`。
+
+---
+
 ## v1.0.20
 
 **安全加固**

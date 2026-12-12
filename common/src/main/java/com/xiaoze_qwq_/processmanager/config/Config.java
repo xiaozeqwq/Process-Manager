@@ -73,17 +73,6 @@ public class Config {
     }
 
     // ==================== Cookie 令牌 HMAC 密钥 ====================
-    public static byte[] getSecretKey() {
-        byte[] key = secretKey;
-        if (key != null && key.length > 0) return key;
-        synchronized (Config.class) {
-            key = secretKey;
-            if (key != null && key.length > 0) return key;
-            loadOrCreateSecretKey();
-            return secretKey;
-        }
-    }
-
     private static void loadOrCreateSecretKey() {
         try {
             SecretStore.initialize();
@@ -106,6 +95,7 @@ public class Config {
             secretKey = key;
             ProcessManager.LOGGER.info("Generated new PM secret key in isolated secret store.");
         } catch (SecretStore.SecretStoreException e) {
+            // 失败关闭：无法读写隔离存储时不生成伪造密钥，置空并记录；getSecretKey 将抛错。
             ProcessManager.LOGGER.error("[SECURITY] Secret store unavailable; refusing to load/create secret key", e);
             secretKey = new byte[0];
         } catch (Exception e) {
@@ -114,7 +104,36 @@ public class Config {
         }
     }
 
-    /** 先写入同目录临时文件再原子替换，避免写入中断导致配置损坏。 */
+    /**
+     * 获取全局 HMAC 机密。为保证失败关闭（fail-closed），当机密不可用（空）时抛出异常，
+     * 调用方必须据此拒绝签发/校验令牌与构建完整性基线，绝不能以空密钥继续运算。
+     */
+    public static byte[] getSecretKey() {
+        byte[] key = secretKey;
+        if (key != null && key.length > 0) return key;
+        synchronized (Config.class) {
+            key = secretKey;
+            if (key != null && key.length > 0) return key;
+            loadOrCreateSecretKey();
+            key = secretKey;
+            if (key == null || key.length == 0) {
+                throw new IllegalStateException(
+                        "PM secret key is unavailable (isolated secret store unhealthy); refusing to proceed");
+            }
+            return key;
+        }
+    }
+
+    /** 机密是否可用（供调用方预先判断，避免异常路径）。 */
+    public static boolean isSecretKeyAvailable() {
+        byte[] key = secretKey;
+        if (key != null && key.length > 0) return true;
+        try {
+            return getSecretKey().length > 0;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
     private static void writeAtomically(Path target, byte[] content) throws IOException {
         Path parent = target.getParent();
         Path temp = Files.createTempFile(parent, target.getFileName().toString(), ".tmp");
@@ -888,6 +907,7 @@ public class Config {
                         CONFIG_PATH.getFileName().toString() + ".bak." + System.currentTimeMillis());
             }
             Files.copy(CONFIG_PATH, backup, StandardCopyOption.COPY_ATTRIBUTES);
+            setFilePermissions600(backup);
             ProcessManager.LOGGER.warn("Backed up unreadable pm_config.toml to {}", backup.getFileName());
         } catch (Exception backupError) {
             ProcessManager.LOGGER.error("Failed to back up broken pm_config.toml", backupError);

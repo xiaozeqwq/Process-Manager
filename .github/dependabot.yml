@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Gradle 依赖（含 sshd/bcprov/pty4j 等），用于发现已知漏洞（D10 供应链）。
+  # 仅做安全告警，不自动升级（sshd 保持 3.0.0-M7，按项目要求不切 GA）。
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    labels:
+      - "dependencies"
+      - "security"
+
+  # GitHub Actions 版本更新
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    labels:
+      - "dependencies"

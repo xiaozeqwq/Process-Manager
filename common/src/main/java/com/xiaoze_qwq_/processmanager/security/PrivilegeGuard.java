@@ -29,6 +29,18 @@ public final class PrivilegeGuard {
     private PrivilegeGuard() {
     }
 
+    /** 合法低权限用户名：仅字母数字与 . _ -，且不以这些符号开头；拒绝任何 shell 元字符。 */
+    private static final java.util.regex.Pattern VALID_USER =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$");
+
+    /** 目标用户名是否合法（用于防止命令/参数注入）。 */
+    public static boolean isValidUser(String user) {
+        if (user == null) return false;
+        String u = user.trim();
+        if (u.equals("0") || u.equalsIgnoreCase("root")) return false;
+        return VALID_USER.matcher(u).matches();
+    }
+
     /** 评估结果。allowed=false 时调用方必须拒绝启动；若 dropPrefix 非空，则启动时需前置该命令段完成降权。 */
     public record Evaluation(boolean allowed, boolean elevated, boolean dropping,
                              List<String> dropPrefix, String reason) {
@@ -92,7 +104,7 @@ public final class PrivilegeGuard {
 
     /** 校验目标用户可用于降权：必须是已存在的非 root 用户，且当前进程能切换到它。 */
     public static boolean probeDrop(String user) {
-        if (user == null || user.isBlank() || user.trim().equals("0") || user.trim().equalsIgnoreCase("root")) {
+        if (!isValidUser(user)) {
             return false;
         }
         List<String> prefix = buildDropPrefix(user.trim());
@@ -119,8 +131,8 @@ public final class PrivilegeGuard {
 
     /** 构造在目标用户下执行命令的前缀（其后追加真实命令与参数）。 */
     public static List<String> buildDropPrefix(String user) {
-        String u = user == null ? "" : user.trim();
-        if (u.isEmpty() || isWindows()) return List.of();
+        if (!isValidUser(user) || isWindows()) return List.of();
+        String u = user.trim();
         List<String> prefix = new ArrayList<>();
         if (hasCommand("runuser")) {
             prefix.add("runuser");
@@ -211,7 +223,16 @@ public final class PrivilegeGuard {
         }
     }
 
+    /** 命令可用性缓存：避免每次 evaluate/probe 都 spawn `which` 子进程。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> COMMAND_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static boolean hasCommand(String name) {
+        if (name == null || name.isEmpty()) return false;
+        return COMMAND_CACHE.computeIfAbsent(name, PrivilegeGuard::probeCommand);
+    }
+
+    private static boolean probeCommand(String name) {
         try {
             Process p = new ProcessBuilder(isWindows() ? "where" : "which", name)
                     .redirectErrorStream(true).start();

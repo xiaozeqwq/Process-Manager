@@ -29,10 +29,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
@@ -66,12 +66,21 @@ public final class IntegrityMonitor {
             .disableHtmlEscaping()
             .create();
 
-    /** 扫描/校验在独立线程执行，绝不占用主线程。 */
-    private static final ExecutorService SCAN_EXECUTOR = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "PM-Integrity-Scan");
-        t.setDaemon(true);
-        return t;
-    });
+    /**
+     * 扫描/校验在独立线程执行，绝不占用主线程。
+     * 使用有界线程池（最多 4 个并发扫描，队列有界）：避免大量实例同时启动/刷新时
+     * 无限制创建线程造成资源耗尽，超出的任务由调用方的超时门闩保护。
+     */
+    private static final int SCAN_MAX_THREADS = 4;
+    private static final ThreadPoolExecutor SCAN_EXECUTOR = new ThreadPoolExecutor(
+            0, SCAN_MAX_THREADS, 30L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(64),
+            r -> {
+                Thread t = new Thread(r, "PM-Integrity-Scan");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
 
     // ---- 资源限制（可通过构造参数覆盖，默认取保守值） ----
     private static final int DEFAULT_MAX_FILES = 100_000;
@@ -114,7 +123,14 @@ public final class IntegrityMonitor {
      */
     public Result verifyOrInitialize(Settings settings) {
         // 在一个独立后台线程完成全部扫描与比对，主线程只等待结果（带超时，超时即失败关闭）。
-        Future<Result> future = SCAN_EXECUTOR.submit(() -> doVerifyOrInitialize(settings));
+        Future<Result> future;
+        try {
+            future = SCAN_EXECUTOR.submit(() -> doVerifyOrInitialize(settings));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // 扫描线程池饱和：失败关闭，绝不放行。
+            ProcessManager.LOGGER.error("[integrity] instance {} scan rejected (pool saturated); blocking", instanceId);
+            return Result.blocked(Reason.ERROR, List.of());
+        }
         try {
             return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
@@ -136,16 +152,22 @@ public final class IntegrityMonitor {
      * @return 是否成功刷新。
      */
     public boolean refreshBaseline(Settings settings) {
-        Future<Boolean> future = SCAN_EXECUTOR.submit(() -> {
-            try {
-                Baseline baseline = buildBaseline(settings);
-                writeBaseline(baseline);
-                return true;
-            } catch (Exception e) {
-                ProcessManager.LOGGER.error("[integrity] instance {} baseline refresh failed", instanceId, e);
-                return false;
-            }
-        });
+        Future<Boolean> future;
+        try {
+            future = SCAN_EXECUTOR.submit(() -> {
+                try {
+                    Baseline baseline = buildBaseline(settings);
+                    writeBaseline(baseline);
+                    return true;
+                } catch (Exception e) {
+                    ProcessManager.LOGGER.error("[integrity] instance {} baseline refresh failed", instanceId, e);
+                    return false;
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            ProcessManager.LOGGER.error("[integrity] instance {} baseline refresh rejected (pool saturated)", instanceId);
+            return false;
+        }
         try {
             return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {

@@ -68,6 +68,8 @@ public class CommandRegistry {
 
         var instanceNode = Commands.argument("instance", StringArgumentType.word())
                 .suggests((ctx, builder) -> {
+                    // 仅对已授权者暴露实例名，避免未授权玩家枚举实例。
+                    if (!requireAuthorized(ctx.getSource())) return builder.buildFuture();
                     for (ProcessInstance inst : InstanceManager.getInstance().getAllInstances()) {
                         builder.suggest(inst.getId());
                         builder.suggest(inst.getConfig().name);
@@ -221,14 +223,20 @@ public class CommandRegistry {
                             mgr.grant(player, SessionManager.defaultDurationMs());
                             // 撤销旧令牌（5 秒内仍可用旧令牌换新），并签发新令牌下发给客户端
                             mgr.revokeCookiesFor(uuid);
-                            SessionManager.GrantedCookie granted = mgr.grantCookie(
-                                    uuid,
-                                    player.getGameProfile().getName(),
-                                    SessionManager.serverAddressOf(player.getServer()),
-                                    "",
-                                    SessionManager.defaultDurationMs());
-                            ProcessManager.sendToPlayer(player, new CookieGrantPacket(granted.token(), granted.expiresAt()));
-                            src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
+                            try {
+                                SessionManager.GrantedCookie granted = mgr.grantCookie(
+                                        uuid,
+                                        player.getGameProfile().getName(),
+                                        SessionManager.serverAddressOf(player.getServer()),
+                                        "",
+                                        SessionManager.defaultDurationMs());
+                                ProcessManager.sendToPlayer(player, new CookieGrantPacket(granted.token(), granted.expiresAt()));
+                                src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
+                            } catch (RuntimeException ex) {
+                                ProcessManager.LOGGER.error("[SECURITY] Cookie issuance failed (fail-closed); "
+                                        + "session granted without persistent token", ex);
+                                src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
+                            }
                         } else {
                             long lockRemaining = Config.getVerifyLockRemaining(uuid);
                             if (lockRemaining > 0) {
@@ -639,6 +647,8 @@ public class CommandRegistry {
     }
 
     private static int executeInstanceHelp(CommandContext<CommandSourceStack> ctx, String id) {
+        // 防止未授权玩家通过 is-not-exist 差异枚举实例：先做授权校验。
+        if (!requireAuthorized(ctx.getSource())) return errorNoPermission(ctx);
         ctx.getSource().sendSuccess(() -> Component.translatable("pm.instance.help", id), false);
         return 1;
     }
@@ -835,6 +845,13 @@ public class CommandRegistry {
         }
         if (!PrivilegeGuard.dropSupported()) {
             src.sendFailure(Component.translatable("pm.privilege.drop_unsupported"));
+            return 0;
+        }
+        // 用户名合法性校验（防注入）：仅允许字母数字与 . _ -，且非 root。
+        if (!PrivilegeGuard.isValidUser(user)) {
+            ProcessManager.LOGGER.warn("[SECURITY][audit] privilege confirm rejected instance={} targetUser={} (invalid username)",
+                    iid, user);
+            src.sendFailure(Component.translatable("pm.privilege.invalid_user"));
             return 0;
         }
         // 探测降权是否真的可行；失败则 confirm 无效，拒绝写入。
