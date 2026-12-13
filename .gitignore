@@ -51,3 +51,6 @@ pm_secrets.toml
 pmpassword
 pm_secret.key
 
+
+# 运行期日志（测试/本地运行产生）
+**/logs/

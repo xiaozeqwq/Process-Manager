@@ -25,17 +25,17 @@ public final class Pbkdf2PasswordCipher implements PasswordCipher {
     }
 
     @Override
-    public String hash(String plain) {
+    public String hash(char[] plain) {
         byte[] salt = new byte[SALT_BYTES];
         RNG.nextBytes(salt);
-        byte[] hash = pbkdf2(plain.toCharArray(), salt, ITERATIONS);
+        byte[] hash = pbkdf2(plain == null ? new char[0] : plain, salt, ITERATIONS);
         return PREFIX + ITERATIONS
                 + "$" + Base64.getEncoder().encodeToString(salt)
                 + "$" + Base64.getEncoder().encodeToString(hash);
     }
 
     @Override
-    public boolean verify(String plain, String stored) {
+    public boolean verify(char[] plain, String stored) {
         if (plain == null || stored == null || stored.isEmpty()) return false;
         String body = stored.startsWith(PREFIX) ? stored.substring(PREFIX.length()) : stored;
         String[] parts = body.split("\\$");
@@ -45,7 +45,7 @@ public final class Pbkdf2PasswordCipher implements PasswordCipher {
             if (iterations <= 0) return false;
             byte[] salt = Base64.getDecoder().decode(parts[1]);
             byte[] expected = Base64.getDecoder().decode(parts[2]);
-            byte[] actual = pbkdf2(plain.toCharArray(), salt, iterations);
+            byte[] actual = pbkdf2(plain, salt, iterations);
             return MessageDigest.isEqual(expected, actual);
         } catch (Exception e) {
             return false;

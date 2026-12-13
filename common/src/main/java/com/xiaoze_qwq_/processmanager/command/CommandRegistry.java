@@ -7,6 +7,7 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.xiaoze_qwq_.processmanager.*;
 import com.xiaoze_qwq_.processmanager.config.Config;
+import com.xiaoze_qwq_.processmanager.crypto.SecureChars;
 import com.xiaoze_qwq_.processmanager.network.CookieGrantPacket;
 import com.xiaoze_qwq_.processmanager.network.OpenStatusScreenPacket;
 import com.xiaoze_qwq_.processmanager.security.PrivilegeGuard;
@@ -67,6 +68,8 @@ public class CommandRegistry {
 
         var instanceNode = Commands.argument("instance", StringArgumentType.word())
                 .suggests((ctx, builder) -> {
+                    // 仅对已授权者暴露实例名，避免未授权玩家枚举实例。
+                    if (!requireAuthorized(ctx.getSource())) return builder.buildFuture();
                     for (ProcessInstance inst : InstanceManager.getInstance().getAllInstances()) {
                         builder.suggest(inst.getId());
                         builder.suggest(inst.getConfig().name);
@@ -204,9 +207,10 @@ public class CommandRegistry {
             src.sendFailure(Component.translatable("pm.error.verify_locked", remaining / 1000));
             return 0;
         }
-        String pwd = StringArgumentType.getString(ctx, "password");
+        char[] pwd = StringArgumentType.getString(ctx, "password").toCharArray();
         CompletableFuture.supplyAsync(() -> Config.verifyPasswordWithLock(uuid, pwd), Config.HASH_EXECUTOR)
                 .whenComplete((ok, err) -> {
+                    SecureChars.wipe(pwd);
                     if (err != null) {
                         ProcessManager.LOGGER.warn("Password verification failed unexpectedly", err);
                         ProcessManager.executeOnServerThread(() ->
@@ -219,14 +223,20 @@ public class CommandRegistry {
                             mgr.grant(player, SessionManager.defaultDurationMs());
                             // 撤销旧令牌（5 秒内仍可用旧令牌换新），并签发新令牌下发给客户端
                             mgr.revokeCookiesFor(uuid);
-                            SessionManager.GrantedCookie granted = mgr.grantCookie(
-                                    uuid,
-                                    player.getGameProfile().getName(),
-                                    SessionManager.serverAddressOf(player.getServer()),
-                                    "",
-                                    SessionManager.defaultDurationMs());
-                            ProcessManager.sendToPlayer(player, new CookieGrantPacket(granted.token(), granted.expiresAt()));
-                            src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
+                            try {
+                                SessionManager.GrantedCookie granted = mgr.grantCookie(
+                                        uuid,
+                                        player.getGameProfile().getName(),
+                                        SessionManager.serverAddressOf(player.getServer()),
+                                        "",
+                                        SessionManager.defaultDurationMs());
+                                ProcessManager.sendToPlayer(player, new CookieGrantPacket(granted.token(), granted.expiresAt()));
+                                src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
+                            } catch (RuntimeException ex) {
+                                ProcessManager.LOGGER.error("[SECURITY] Cookie issuance failed (fail-closed); "
+                                        + "session granted without persistent token", ex);
+                                src.sendSuccess(() -> Component.translatable("pm.verify.success"), false);
+                            }
                         } else {
                             long lockRemaining = Config.getVerifyLockRemaining(uuid);
                             if (lockRemaining > 0) {
@@ -256,7 +266,12 @@ public class CommandRegistry {
             src.sendFailure(Component.translatable("pm.set.password.log_commands_warning"));
             return 0;
         }
-        Config.setPassword(pwd);
+        char[] pw = pwd.toCharArray();
+        try {
+            Config.setPassword(pw);
+        } finally {
+            SecureChars.wipe(pw);
+        }
         ProcessManager.applyPasswordChange();
         src.sendSuccess(() -> Component.translatable("pm.set.password.success"), false);
         return 1;
@@ -278,7 +293,12 @@ public class CommandRegistry {
             ProcessManager.LOGGER.warn("Password was set via /pm set password confirm while log-commands=true. "
                     + "The password will be written to the server log. Consider setting log-commands=false.");
         }
-        Config.setPassword(pwd);
+        char[] pw = pwd.toCharArray();
+        try {
+            Config.setPassword(pw);
+        } finally {
+            SecureChars.wipe(pw);
+        }
         ProcessManager.applyPasswordChange();
         src.sendSuccess(() -> Component.translatable("pm.set.password.success"), false);
         return 1;
@@ -295,6 +315,14 @@ public class CommandRegistry {
             if (Character.isWhitespace(pwd.charAt(i))) return "pm.set.password.contains_whitespace";
         }
         return null;
+    }
+
+    /** 字符数组是否不含任何空白（SSH/菜单密码策略，避免生成 String 判空白）。 */
+    private static boolean hasNoWhitespace(char[] chars) {
+        for (char c : chars) {
+            if (Character.isWhitespace(c)) return false;
+        }
+        return true;
     }
 
     private static int executeUnsetPassword(CommandContext<CommandSourceStack> ctx) {
@@ -619,6 +647,8 @@ public class CommandRegistry {
     }
 
     private static int executeInstanceHelp(CommandContext<CommandSourceStack> ctx, String id) {
+        // 防止未授权玩家通过 is-not-exist 差异枚举实例：先做授权校验。
+        if (!requireAuthorized(ctx.getSource())) return errorNoPermission(ctx);
         ctx.getSource().sendSuccess(() -> Component.translatable("pm.instance.help", id), false);
         return 1;
     }
@@ -817,6 +847,13 @@ public class CommandRegistry {
             src.sendFailure(Component.translatable("pm.privilege.drop_unsupported"));
             return 0;
         }
+        // 用户名合法性校验（防注入）：仅允许字母数字与 . _ -，且非 root。
+        if (!PrivilegeGuard.isValidUser(user)) {
+            ProcessManager.LOGGER.warn("[SECURITY][audit] privilege confirm rejected instance={} targetUser={} (invalid username)",
+                    iid, user);
+            src.sendFailure(Component.translatable("pm.privilege.invalid_user"));
+            return 0;
+        }
         // 探测降权是否真的可行；失败则 confirm 无效，拒绝写入。
         if (!PrivilegeGuard.probeDrop(user)) {
             ProcessManager.LOGGER.warn("[SECURITY][audit] privilege confirm rejected instance={} targetUser={} (drop not feasible)",
@@ -921,14 +958,18 @@ public class CommandRegistry {
         ProcessInstance inst = resolveInstance(ctx, id);
         if (inst == null) return 0;
         String iid = inst.getId();
-        String password = StringArgumentType.getString(ctx, "password");
-        if (password.length() < 12 || password.length() > 64 || password.trim().isEmpty()) {
-            src.sendFailure(Component.translatable("pm.ssh.password_policy"));
-            return 0;
-        }
-        if (!Config.setInstanceSshPassword(iid, password)) {
-            src.sendFailure(Component.translatable("pm.ssh.password_failed"));
-            return 0;
+        char[] password = StringArgumentType.getString(ctx, "password").toCharArray();
+        try {
+            if (password.length < 12 || password.length > 64 || !hasNoWhitespace(password)) {
+                src.sendFailure(Component.translatable("pm.ssh.password_policy"));
+                return 0;
+            }
+            if (!Config.setInstanceSshPassword(iid, password)) {
+                src.sendFailure(Component.translatable("pm.ssh.password_failed"));
+                return 0;
+            }
+        } finally {
+            SecureChars.wipe(password);
         }
         Config.InstanceConfig cfg = Config.getInstanceConfig(iid);
         if (cfg != null && cfg.sshEnabled
@@ -1109,14 +1150,18 @@ public class CommandRegistry {
             src.sendFailure(Component.translatable("pm.menu.log_commands"));
             return 0;
         }
-        String password = StringArgumentType.getString(ctx, "password");
-        if (password.length() < 12 || password.length() > 64 || password.trim().isEmpty()) {
-            src.sendFailure(Component.translatable("pm.menu.password_policy"));
-            return 0;
-        }
-        if (!Config.setMenuPassword(password)) {
-            src.sendFailure(Component.translatable("pm.menu.password_failed"));
-            return 0;
+        char[] password = StringArgumentType.getString(ctx, "password").toCharArray();
+        try {
+            if (password.length < 12 || password.length > 64 || !hasNoWhitespace(password)) {
+                src.sendFailure(Component.translatable("pm.menu.password_policy"));
+                return 0;
+            }
+            if (!Config.setMenuPassword(password)) {
+                src.sendFailure(Component.translatable("pm.menu.password_failed"));
+                return 0;
+            }
+        } finally {
+            SecureChars.wipe(password);
         }
         SshServerHost.disconnectInstance(SshServerHost.MENU_SESSION_ID);
         ProcessManager.applySshConfigurationChange();

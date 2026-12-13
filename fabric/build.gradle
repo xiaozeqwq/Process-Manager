@@ -14,7 +14,6 @@ loom {
 configurations {
     common
     shadowCommon
-    jnaDeps
     compileClasspath.extendsFrom common
     runtimeClasspath.extendsFrom common
     developmentFabric.extendsFrom common
@@ -56,8 +55,6 @@ dependencies {
     implementation 'net.i2p.crypto:eddsa:0.3.0'
     shadow 'net.i2p.crypto:eddsa:0.3.0'
 
-    jnaDeps 'net.java.dev.jna:jna:5.12.1'
-    jnaDeps 'net.java.dev.jna:jna-platform:5.12.1'
 }
 
 def replaceProperties = [
@@ -118,34 +115,55 @@ jar {
 }
 
 
-def thinStagingDir = layout.buildDirectory.dir('variant-thin')
-def thinStage = tasks.register('thinJarStage', Copy) {
+def productsDir = layout.buildDirectory.dir('libs')
+
+// 双产物：Full 含 BouncyCastle（Argon2id/ML-KEM/ML-DSA），Lite 不含（仅 bcrypt/pbkdf2）。
+// 两者均为 thin（不含 jna）：MC 1.21.1 默认提供 jna。
+def fullStage = tasks.register('fullStage', Copy) {
     dependsOn remapJar
     from({ zipTree(remapJar.archiveFile.get().asFile) }) {
         exclude 'com/sun/jna/**'
         exclude 'META-INF/versions/**/com/sun/jna/**'
     }
-    into(thinStagingDir)
+    into layout.buildDirectory.dir('variant-full')
 }
 
-def thinJar = tasks.register('thinJar', Zip) {
-    dependsOn thinStage
+def fullJar = tasks.register('fullJar', Zip) {
+    dependsOn fullStage
     archiveBaseName = rootProject.mod_id
     archiveVersion = rootProject.mod_version
-    archiveClassifier = 'thin'
+    archiveClassifier = 'full'
     archiveExtension = 'jar'
-    destinationDirectory = layout.buildDirectory.dir('libs')
-    from(thinStagingDir)
+    destinationDirectory = productsDir
+    from layout.buildDirectory.dir('variant-full')
 }
 
-tasks.register('copyJnaDeps', Copy) {
-    from configurations.jnaDeps
-    into layout.buildDirectory.dir('jna-deps')
+def liteStage = tasks.register('liteStage', Copy) {
+    dependsOn remapJar
+    from({ zipTree(remapJar.archiveFile.get().asFile) }) {
+        exclude 'com/sun/jna/**'
+        exclude 'META-INF/versions/**/com/sun/jna/**'
+        // 剥离重定位后的 BouncyCastle，得到无 BC 依赖的 Lite 包。
+        exclude 'com/xiaoze_qwq_/processmanager/shadow/bouncycastle/**'
+        exclude 'META-INF/versions/**/com/xiaoze_qwq_/processmanager/shadow/bouncycastle/**'
+    }
+    into layout.buildDirectory.dir('variant-lite')
+}
+
+def liteJar = tasks.register('liteJar', Zip) {
+    dependsOn liteStage
+    archiveBaseName = rootProject.mod_id
+    archiveVersion = rootProject.mod_version
+    archiveClassifier = 'lite'
+    archiveExtension = 'jar'
+    destinationDirectory = productsDir
+    from layout.buildDirectory.dir('variant-lite')
 }
 
 tasks.named('assemble').configure {
-    dependsOn remapJar, thinJar, copyJnaDeps
+    dependsOn fullJar, liteJar
 }
+
 
 // sshd-common 3.0.0-M7 与 bcprov 是 multi-release jar，remapJar 会把 compileClasspath
 // 喂给 tiny-remapper，MRJ 版本类会被复制进每个高版本 state 导致 remapJar 失败。

@@ -161,3 +161,35 @@
 已知残余风险（威胁模型边界）：与进程同权限且可改写工作目录与配置的攻击者，仍可在“信任刷新”窗口或通过修改配置后走 trust 流程绕过；FIM 需配合 OS 权限、只读挂载与外部审计使用。代码中不含任何具体业务文件名/后缀，保护范围完全由配置模式决定。
 
 验证：GitHub Actions（Compile/Test/Fabric/NeoForge）全部通过。
+
+## 9. 密码内存卫生 / TOCTOU / 后量子与双产物（v1.0.20）
+
+| 威胁 | 缓解措施 | 代码位置 |
+|------|---------|---------|
+| 密码明文长期驻留内存（String 不可变） | 主密码、实例 SSH 密码、菜单密码的哈希/校验改用 `char[]`，使用后 `SecureChars.wipe` 清零；接口 `PasswordCipher.hash/verify` 均接收 `char[]` | `crypto/SecureChars.java`、`crypto/PasswordCipher*.java` |
+| `SecretStore` check-then-use（TOCTOU） | 读取优先走 `SecureDirectoryStream`：同一次目录句柄内校验 600 权限并以 `NOFOLLOW_LINKS` 打开通道读取；不支持该 API 时回退普通校验读取 | `secret/SecretStore.java#readViaSecureDirectory` |
+| 原始配置损坏导致静默丢弃 | 加载失败先把 `pm_config.toml` 备份为 `.bak`（重名追加时间戳），再写默认配置覆盖 | `config/Config.java#backupBrokenConfig` |
+| 弱/缺失算法 | Full 产物启用 Argon2id（默认）与后量子 ML-KEM-1024/ML-DSA-65；Lite 静默回退 bcrypt/pbkdf2 | `crypto/Argon2PasswordCipher.java`、`crypto/pq/*` |
+
+已知残余风险：
+- 命令解析器（Brigadier）与 TOML 解析产生的密码 `String` 属于第三方 API 边界，无法擦除，属已知残留风险；内部流转路径已全部改为 `char[]`。
+- 在不支持 `SecureDirectoryStream` 的平台（如部分 Windows 文件系统），`SecretStore` 只能“先 stat 再 open”，理论存在极短竞态窗口，属 Java 跨平台通病（缺少 openat 语义）。
+- 后量子与 Argon2 依赖 BouncyCastle，仅在 Full 产物可用；Lite 产物完全静默回退，不提示。
+
+验证：本地 JDK 21 编译/测试通过；Full/Lite 双产物分别构建成功；Full 产物经反射在重定位包名下 Argon2/ML-KEM/ML-DSA 往返自检通过，Lite 产物静默返回不可用。
+
+## 10. 审计修复（v1.0.21，dfyx_code_security_review）
+
+| 编号 | 级别 | 问题 | 修复 | 代码位置 |
+|------|------|------|------|---------|
+| H1 | High | 密钥不可用时返回空密钥，HMAC/完整性可用公开空密钥伪造（fail-open） | `getSecretKey()` 为空即抛错；令牌签发/校验、完整性门闩、基线刷新全部失败关闭 | `config/Config.java#getSecretKey`、`SessionManager`、`ProcessInstance#integrityKey` |
+| H2 | High | `privilegedDropUser` 参与命令拼接可致注入 | 强制用户名白名单 `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$` 且非 root，统一在评估/探测/确认处校验 | `security/PrivilegeGuard.java#isValidUser` |
+| M1 | Medium | `pm_auth.toml` 未设 600，可被本机其他用户读取 | 写入与 move 后强制 POSIX 600 | `SessionManager#restrictPermissions600` |
+| M3 | Medium | `/pm <instance>` 帮助与补全可枚举实例 | 帮助与 suggests 增加 `requireAuthorized` | `CommandRegistry` |
+| M2 | Medium | 依赖供应链（sshd 3.0.0-M7 里程碑版等） | 新增 Dependabot 依赖安全告警，不擅自升级 sshd | `.github/dependabot.yml` |
+| L1 | Low | `.bak` 备份权限 | 备份文件设 600 | `Config#backupBrokenConfig` |
+| L2 | Low | 每次评估都 spawn `which` | 命令可用性缓存 | `PrivilegeGuard#hasCommand` |
+| L3 | Low | 完整性扫描用无界 cached 线程池 | 有界线程池（饱和即失败关闭） | `IntegrityMonitor#SCAN_EXECUTOR` |
+| L4 | Low | 每令牌 new SecureRandom | 复用单例 RNG | `SessionManager` |
+
+验证：本地 JDK 21 编译、全部单测（含新增 PrivilegeGuardTest）、Fabric/NeoForge 双产物构建通过；Full/Lite 的 BC 拆分保持不变。

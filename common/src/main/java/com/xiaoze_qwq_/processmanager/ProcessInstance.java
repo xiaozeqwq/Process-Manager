@@ -142,7 +142,14 @@ public class ProcessInstance {
             LOGGER.error("[SECURITY] [{}] integrity check blocked: working directory unavailable", instanceId);
             return false;
         }
-        IntegrityMonitor monitor = new IntegrityMonitor(instanceId, workDir, integrityKey());
+        byte[] key;
+        try {
+            key = integrityKey();
+        } catch (RuntimeException e) {
+            LOGGER.error("[SECURITY] [{}] integrity check blocked: secret key unavailable (fail-closed)", instanceId);
+            return false;
+        }
+        IntegrityMonitor monitor = new IntegrityMonitor(instanceId, workDir, key);
         IntegrityMonitor.Settings settings = new IntegrityMonitor.Settings(
                 true, ic.mode, ic.patterns == null ? List.of() : ic.patterns);
         IntegrityMonitor.Result result = monitor.verifyOrInitialize(settings);
@@ -163,7 +170,14 @@ public class ProcessInstance {
             LOGGER.error("[integrity] [{}] baseline refresh failed: working directory unavailable", instanceId);
             return false;
         }
-        IntegrityMonitor monitor = new IntegrityMonitor(instanceId, workDir, integrityKey());
+        byte[] key;
+        try {
+            key = integrityKey();
+        } catch (RuntimeException e) {
+            LOGGER.error("[integrity] [{}] baseline refresh blocked: secret key unavailable (fail-closed)", instanceId);
+            return false;
+        }
+        IntegrityMonitor monitor = new IntegrityMonitor(instanceId, workDir, key);
         IntegrityMonitor.Settings settings = new IntegrityMonitor.Settings(
                 true, ic == null ? "exclude" : ic.mode,
                 ic == null || ic.patterns == null ? List.of() : ic.patterns);
@@ -200,7 +214,8 @@ public class ProcessInstance {
             md.update(base);
             return md.digest();
         } catch (Exception e) {
-            throw new IllegalStateException("Failed to derive integrity key", e);
+            // 失败关闭：机密不可用时不派生弱密钥，交由上层拒绝启动/刷新。
+            throw new IllegalStateException("PM secret key unavailable; integrity gate cannot run (fail-closed)", e);
         }
     }
 

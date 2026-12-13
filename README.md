@@ -140,18 +140,33 @@ All mod functionality lives under a single `/pm` command tree.
 
 All passwords are hashed through the built-in `PasswordCipher` implementations.
 
-**Built-in:**
+**Built-in (always available):**
 
 - `bcrypt`
 - `pbkdf2-sha512`
 
-For security, Process Manager no longer loads third-party hash-algorithm jars at runtime. Switch the default between the built-in algorithms with `/pm hash set`; existing hashes keep verifying via **automatic format detection**.
+**Optional (only in the Full build, requires Bouncy Castle):**
+
+- `argon2id`
+
+For security, Process Manager no longer loads third-party hash-algorithm jars at runtime. Switch the default between the built-in algorithms with `/pm hash set`; existing hashes keep verifying via **automatic format detection**. In the Full build, `argon2id` is registered automatically and used as the default for new hashes; the Lite build silently falls back to `bcrypt`.
+
+---
+
+## 📦 Build Artifacts (Full vs Lite)
+
+Each loader ships two thin jars (no bundled JNA — Minecraft 1.21.1 provides it):
+
+- **`*-full.jar`** — bundles Bouncy Castle and enables `argon2id`, **ML-KEM** (FIPS 203) and **ML-DSA** (FIPS 204).
+- **`*-lite.jar`** — no Bouncy Castle; only `bcrypt` / `pbkdf2-sha512`. Post-quantum and Argon2 capabilities are unavailable and the mod falls back silently.
+
+The main code never imports `org.bouncycastle.*` directly: all Bouncy Castle usage is loaded via reflection (`BcReflection`), so a single codebase produces both artifacts. The Full build relocates Bouncy Castle under `com.xiaoze_qwq_.processmanager.shadow.bouncycastle`, and reflection resolves both relocated and original names.
 
 ---
 
 ## 🌐 SSH Transport
 
-The embedded SSH server runs on **Apache MINA sshd 3.0.0** (with Bouncy Castle, so post-quantum hybrid KEX such as `mlkem768x25519-sha256` and `sntrup761x25519-sha512` are enabled by default).
+The embedded SSH server runs on **Apache MINA sshd 3.0.0**. In the **Full** build, Bouncy Castle is bundled, so post-quantum hybrid KEX such as `mlkem768x25519-sha256` and `sntrup761x25519-sha512` are enabled by default. The **Lite** build omits Bouncy Castle and uses only the JCE default KEX.
 
 For security, Process Manager no longer loads third-party transport-algorithm jars: the sshd algorithm factories are fixed to the built-in defaults, and there is no `ssh-ext/` scanning or `/pm ext list` command.
 

@@ -32,6 +32,7 @@ public class SessionManager {
     private static final SessionManager INSTANCE = new SessionManager();
     private static final Path AUTH_FILE = Platform.getConfigFolder().resolve("pm_auth.toml");
     private static final long DEFAULT_AUTH_DURATION_MS = 24L * 60L * 60L * 1000L;
+    private static final SecureRandom RNG = new SecureRandom();
 
     /** 已撤销 token 作为墓碑保留的时长（毫秒），到期即可从内存清除。 */
     private static final long REVOKED_TOKEN_GRACE_MS = 5000L;
@@ -48,7 +49,7 @@ public class SessionManager {
     private final ScheduledExecutorService cookieCleaner;
 
     private SessionManager() {
-        this.secret = Config.getSecretKey();
+        this.secret = safeSecret();
         this.revocationCleaner = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "PM-TokenCleaner");
             t.setDaemon(true);
@@ -111,11 +112,14 @@ public class SessionManager {
             Path temp = Files.createTempFile(parent, AUTH_FILE.getFileName().toString(), ".tmp");
             try {
                 Files.write(temp, content.toString().getBytes(StandardCharsets.UTF_8));
+                // 授权文件含已授权玩家 UUID/用户名/IP，强制 600 限制为仅属主可读写。
+                restrictPermissions600(temp);
                 try {
                     Files.move(temp, AUTH_FILE, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 } catch (AtomicMoveNotSupportedException e) {
                     Files.move(temp, AUTH_FILE, StandardCopyOption.REPLACE_EXISTING);
                 }
+                restrictPermissions600(AUTH_FILE);
             } finally {
                 Files.deleteIfExists(temp);
             }
@@ -126,6 +130,28 @@ public class SessionManager {
 
     private static String escape(String s) {
         return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    /** 将文件权限收紧为 POSIX 600（不支持 POSIX 的系统静默忽略）。 */
+    private static void restrictPermissions600(Path path) {
+        try {
+            Files.setPosixFilePermissions(path, java.util.EnumSet.of(
+                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
+        } catch (UnsupportedOperationException | IOException ignored) {
+            // 非 POSIX 文件系统：忽略
+        }
+    }
+
+    /** 获取 HMAC 机密；不可用时返回空数组（令牌签发/校验据此失败关闭）。 */
+    private static byte[] safeSecret() {
+        try {
+            byte[] k = Config.getSecretKey();
+            return k == null ? new byte[0] : k;
+        } catch (RuntimeException e) {
+            ProcessManager.LOGGER.error("[SECURITY] Secret key unavailable; cookie tokens are disabled (fail-closed)", e);
+            return new byte[0];
+        }
     }
 
     // ==================== 授权管理 ====================
@@ -204,8 +230,11 @@ public class SessionManager {
      * @return 令牌及其过期时间
      */
     public GrantedCookie grantCookie(UUID uuid, String username, String serverAddress, String deviceId, long durationMs) {
+        if (secret == null || secret.length == 0) {
+            throw new IllegalStateException("PM secret key unavailable; refusing to issue cookie token (fail-closed)");
+        }
         byte[] nonceBytes = new byte[16];
-        new SecureRandom().nextBytes(nonceBytes);
+        RNG.nextBytes(nonceBytes);
         String nonce = Base64.getEncoder().encodeToString(nonceBytes);
         long now = System.currentTimeMillis();
         SessionCookie cookie = new SessionCookie(uuid, username, serverAddress, now, now + durationMs, nonce, deviceId);
@@ -220,6 +249,7 @@ public class SessionManager {
      * 已撤销的令牌一律失败，不再提供换新宽限期。
      */
     public CookieValidation validateCookie(String token, String clientDeviceId, String expectedServerAddress) {
+        if (secret == null || secret.length == 0) return CookieValidation.failure();
         if (token == null || token.isEmpty()) return CookieValidation.failure();
         long now = System.currentTimeMillis();
         SessionCookie cookie = cookieMap.get(token);

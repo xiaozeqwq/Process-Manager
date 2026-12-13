@@ -16,15 +16,15 @@ public final class BcryptPasswordCipher implements PasswordCipher {
     }
 
     @Override
-    public String hash(String plain) {
-        return BCrypt.with(BCrypt.Version.VERSION_2B).hashToString(COST, plain.toCharArray());
+    public String hash(char[] plain) {
+        return BCrypt.with(BCrypt.Version.VERSION_2B).hashToString(COST, plain == null ? new char[0] : plain);
     }
 
     @Override
-    public boolean verify(String plain, String stored) {
+    public boolean verify(char[] plain, String stored) {
         if (plain == null || stored == null || stored.isEmpty()) return false;
         try {
-            return BCrypt.verifyer().verify(plain.toCharArray(), stored).verified;
+            return BCrypt.verifyer().verify(plain, stored).verified;
         } catch (Exception e) {
             return false;
         }

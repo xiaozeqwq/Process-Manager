@@ -46,6 +46,7 @@
     "pm.privilege.confirmed": "已确认高权限运行。受管进程启动时将尝试降权到用户 '%s'；若降权失败则拒绝启动。",
     "pm.privilege.console_only": "出于安全考虑，请仅在服务器控制台管理高权限运行确认。",
     "pm.privilege.drop_unsupported": "当前平台没有可用的降权机制；确认无效并已拒绝。",
+    "pm.privilege.invalid_user": "降权用户名非法。仅允许字母、数字、点、下划线或连字符（最多 32 字符）；不允许 root。",
     "pm.privilege.not_elevated": "服务器未以高权限运行，无需确认。",
     "pm.privilege.probe_failed": "无法降权到用户 '%s'；确认未保存。",
     "pm.privilege.revoked": "已撤销高权限运行确认。服务器以高权限运行时将拒绝启动受管进程。",
